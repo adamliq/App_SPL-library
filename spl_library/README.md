@@ -21,8 +21,13 @@ private_classic check sets (0 failures; every build is checked):
 - Layout adapts to the window width; categories become a chip strip on narrow screens
 - Full-text search across titles, descriptions, tags, and SPL, with matches
   highlighted on the cards
-- Category filters with live counts, plus Starred and Mine (queries you added)
-- Popular tags in the sidebar; click any tag there or on a card to filter by it
+- A filter sidebar in three sections: Library (All queries, Starred, My
+  queries), Categories and Tags. Every count follows the search and the other
+  filters as you type, categories with no matches are greyed, and Clear all
+  resets the search, category and tag at once
+- Tags: the ten most used in the current results, Show all for the rest (with
+  a Find a tag box when there are many); click any tag there or on a card to
+  filter by it
 - Admins can add, rename, recolor, reorder and delete categories (Manage, next
   to the Category heading). Renaming carries the queries along; deleting a
   category moves its queries to Other, which cannot be removed

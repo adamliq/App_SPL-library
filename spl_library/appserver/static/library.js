@@ -482,7 +482,6 @@ require([
   }
 
   function filtered() {
-    var s = state.search.toLowerCase();
     var newest = function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); };
     var byTitle = function (a, b) {
       return String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' });
@@ -492,26 +491,54 @@ require([
       title: byTitle,
       used: function (a, b) { return (state.usage[b._key] || 0) - (state.usage[a._key] || 0) || newest(a, b); }
     }[state.sort] || newest;
-    return state.queries.filter(function (q) {
-      var catOk = state.filterCat === 'All' ||
-        (state.filterCat === STARRED ? isFavorite(q._key)
-          : state.filterCat === MINE ? q.author === currentUser()
-          : q.category === state.filterCat);
-      var tag = state.filterTag.toLowerCase();
-      var tagOk = !tag || tagsOf(q).some(function (t) { return t.toLowerCase() === tag; });
-      var hay = [q.title, q.description, q.spl, q.tags].join(' ').toLowerCase();
-      return catOk && tagOk && (!s || hay.indexOf(s) !== -1);
-    }).sort(order);
+    return state.queries.filter(function (q) { return matches(q); }).sort(order);
   }
 
+  function inView(q, cat) {
+    return cat === 'All' || (cat === STARRED ? isFavorite(q._key)
+      : cat === MINE ? q.author === currentUser() : q.category === cat);
+  }
+
+  // Whether a query passes the current search, category and tag; skip leaves
+  // one of them out, which is how the sidebar's live counts are worked out
+  function matches(q, skip) {
+    skip = skip || {};
+    if (!skip.cat && !inView(q, state.filterCat)) return false;
+    var tag = state.filterTag.toLowerCase();
+    if (!skip.tag && tag && !tagsOf(q).some(function (t) { return t.toLowerCase() === tag; })) return false;
+    var s = state.search.toLowerCase();
+    return !s || [q.title, q.description, q.spl, q.tags].join(' ').toLowerCase().indexOf(s) !== -1;
+  }
+
+  function filtersActive() { return !!(state.search || state.filterCat !== 'All' || state.filterTag); }
+
+  // How many queries each view and category would show, given the search and tag
   function counts() {
-    var c = { All: state.queries.length };
-    c[STARRED] = state.queries.filter(function (q) { return isFavorite(q._key); }).length;
-    c[MINE] = state.queries.filter(function (q) { return q.author === currentUser(); }).length;
-    categoryNames().forEach(function (cat) {
-      c[cat] = state.queries.filter(function (q) { return q.category === cat; }).length;
+    var pool = state.queries.filter(function (q) { return matches(q, { cat: true }); });
+    var c = {};
+    ['All', STARRED, MINE].concat(categoryNames()).forEach(function (cat) {
+      c[cat] = pool.filter(function (q) { return inView(q, cat); }).length;
     });
     return c;
+  }
+
+  // Tags among the queries the search and category leave, most used first
+  function tagFacets() {
+    var counts = {}, names = {};
+    state.queries.forEach(function (q) {
+      if (!matches(q, { tag: true })) return;
+      var seen = {};
+      tagsOf(q).forEach(function (t) {
+        var k = t.toLowerCase();
+        if (seen[k]) return;
+        seen[k] = true;
+        counts[k] = (counts[k] || 0) + 1;
+        names[k] = names[k] || t;
+      });
+    });
+    return Object.keys(counts)
+      .sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); })
+      .map(function (k) { return { tag: names[k], count: counts[k] }; });
   }
 
   /* ── Render ───────────────────────────────────────────────── */
@@ -704,24 +731,6 @@ require([
     if (days === 1) return 'yesterday';
     if (days < 7) return days + ' days ago';
     return 'on ' + date;
-  }
-
-  function popularTags(limit) {
-    var counts = {}, names = {};
-    state.queries.forEach(function (q) {
-      var seen = {};
-      tagsOf(q).forEach(function (t) {
-        var k = t.toLowerCase();
-        if (seen[k]) return;
-        seen[k] = true;
-        counts[k] = (counts[k] || 0) + 1;
-        names[k] = names[k] || t;
-      });
-    });
-    return Object.keys(counts)
-      .sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); })
-      .slice(0, limit)
-      .map(function (k) { return { tag: names[k], count: counts[k] }; });
   }
 
   function duplicateQuery(q) {
@@ -994,7 +1003,7 @@ require([
     function setSearch(v) {
       state.search = v;
       sw.classList.toggle('has-value', !!v);
-      renderMainOnly();
+      renderMainOnly();   // also refreshes the sidebar's counts
     }
     sInput.addEventListener('input', function () { setSearch(this.value); });
     sInput.addEventListener('keydown', function (e) {
@@ -1039,68 +1048,7 @@ require([
     var layout = el('div', 'sl-layout');
 
     /* Sidebar */
-    var side = el('div', 'sl-sidebar');
-    var heading = el('div', 'sl-side-heading-row');
-    heading.appendChild(el('p', 'sl-side-heading', 'Category'));
-    if (state.canManageCats) {
-      var manage = fid(el('button', 'sl-side-manage', 'Manage'), 'manage');
-      manage.type = 'button';
-      manage.title = 'Add, rename, recolor, reorder or delete categories';
-      manage.addEventListener('click', openCategoryModal);
-      heading.appendChild(manage);
-    }
-    side.appendChild(heading);
-    var c = counts();
-    ['All', STARRED, MINE].concat(categoryNames()).forEach(function (cat) {
-      var active = state.filterCat === cat;
-      var btn = fid(el('button', 'sl-cat-btn' + (active ? ' active' : '') +
-        (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : '')), 'cat:' + cat);
-      btn.type = 'button';
-      var s = cat !== 'All' && cat !== STARRED && cat !== MINE ? catStyle(cat) : null;
-      if (active && s) btn.style.color = s.text;
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      var left = el('span', 'sl-cat-left');
-      if (cat === STARRED) {
-        left.appendChild(icon('sl-cat-star', 'starOn'));
-      } else if (cat === MINE) {
-        left.appendChild(icon('sl-cat-mine-icon', 'user'));
-        btn.title = 'Queries you added';
-      } else if (s) {
-        var dot = el('span', 'sl-cat-dot');
-        dot.style.background = s.accent;
-        left.appendChild(dot);
-      }
-      left.appendChild(document.createTextNode(cat));
-      btn.appendChild(left);
-      btn.appendChild(el('span', 'sl-cat-count', String(c[cat] || 0)));
-      btn.addEventListener('click', function () { state.filterCat = cat; render(); });
-      side.appendChild(btn);
-    });
-    var popular = popularTags(10);
-    if (popular.length) {
-      var tagBox = el('div', 'sl-side-tags');
-      tagBox.appendChild(el('p', 'sl-side-heading', 'Popular tags'));
-      var tagList = el('div', 'sl-side-tag-list');
-      popular.forEach(function (pt) {
-        var on = pt.tag.toLowerCase() === state.filterTag.toLowerCase();
-        var b = fid(el('button', 'sl-tag sl-tag-btn sl-side-tag' + (on ? ' active' : '')), 'ptag:' + pt.tag.toLowerCase());
-        b.type = 'button';
-        b.appendChild(document.createTextNode(pt.tag));
-        b.appendChild(el('span', 'sl-side-tag-count', String(pt.count)));
-        b.title = on ? 'Stop filtering by this tag' : 'Show queries tagged ' + pt.tag;
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        b.addEventListener('click', function () { state.filterTag = on ? '' : pt.tag; render(); });
-        tagList.appendChild(b);
-      });
-      tagBox.appendChild(tagList);
-      side.appendChild(tagBox);
-    }
-    side.appendChild(el('hr', 'sl-side-divider'));
-    var meta = el('p', 'sl-side-meta');
-    meta.innerHTML = state.queries.length + ' saved ' +
-      (state.queries.length === 1 ? 'query' : 'queries') +
-      '<br><small>Stored in KV Store \u2014 shared across this Splunk instance.</small>';
-    side.appendChild(meta);
+    var side = buildSidebar();
     // The column runs the full height of the page; the list inside it sticks
     var sideCol = el('nav', 'sl-side-col');
     sideCol.setAttribute('aria-label', 'Filters');
@@ -1117,6 +1065,163 @@ require([
 
     if (state.modal === 'categories') root.appendChild(renderCategoryModal());
     else if (state.modal) root.appendChild(renderModal());
+  }
+
+  /* ── Sidebar: filters ─────────────────────────────────────── */
+  var TAGS_SHOWN = 10;      // tags listed before "Show all"
+  var TAG_FIND_AT = 12;     // with more tags than this, a find box appears
+  var TAGS_KEY = 'spl_library_all_tags';
+
+  function sideButton(cat, n) {
+    var active = state.filterCat === cat;
+    var btn = fid(el('button', 'sl-cat-btn' + (active ? ' active' : '') + (n ? '' : ' sl-none') +
+      (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : '')), 'cat:' + cat);
+    btn.type = 'button';
+    var s = cat !== 'All' && cat !== STARRED && cat !== MINE ? catStyle(cat) : null;
+    if (active && s) btn.style.color = s.text;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.setAttribute('aria-label', viewLabel(cat) + ', ' + n + (n === 1 ? ' query' : ' queries'));
+    var left = el('span', 'sl-cat-left');
+    if (cat === STARRED) {
+      left.appendChild(icon('sl-cat-star', 'starOn'));
+    } else if (cat === MINE) {
+      left.appendChild(icon('sl-cat-mine-icon', 'user'));
+      btn.title = 'Queries you added';
+    } else if (s) {
+      var dot = el('span', 'sl-cat-dot');
+      dot.style.background = s.accent;
+      left.appendChild(dot);
+    }
+    left.appendChild(document.createTextNode(viewLabel(cat)));
+    btn.appendChild(left);
+    btn.appendChild(el('span', 'sl-cat-count', String(n)));
+    btn.addEventListener('click', function () { state.filterCat = cat; render(); });
+    return btn;
+  }
+
+  function clearFilters() {
+    state.search = ''; state.filterCat = 'All'; state.filterTag = '';
+    render();
+    focusSearch();
+  }
+
+  function buildSidebar() {
+    var side = el('div', 'sl-sidebar');
+    var c = counts();
+
+    // "Filters", with Clear all while anything narrows the list
+    var head = el('div', 'sl-side-head');
+    head.appendChild(el('h2', 'sl-side-title', 'Filters'));
+    if (filtersActive()) {
+      var clear = fid(el('button', 'sl-side-clear', 'Clear all'), 'clear-all');
+      clear.type = 'button';
+      clear.title = 'Clear the search, category and tag';
+      clear.addEventListener('click', clearFilters);
+      head.appendChild(clear);
+    }
+    side.appendChild(head);
+
+    side.appendChild(el('p', 'sl-side-heading', 'Library'));
+    ['All', STARRED, MINE].forEach(function (cat) { side.appendChild(sideButton(cat, c[cat] || 0)); });
+
+    var heading = el('div', 'sl-side-heading-row');
+    heading.appendChild(el('p', 'sl-side-heading', 'Categories'));
+    if (state.canManageCats) {
+      var manage = fid(el('button', 'sl-side-manage', 'Manage'), 'manage');
+      manage.type = 'button';
+      manage.title = 'Add, rename, recolor, reorder or delete categories';
+      manage.addEventListener('click', openCategoryModal);
+      heading.appendChild(manage);
+    }
+    side.appendChild(heading);
+    categoryNames().forEach(function (cat) { side.appendChild(sideButton(cat, c[cat] || 0)); });
+
+    // Tags: those left by the search and category, most used first. The
+    // active tag is always listed, even when nothing else carries it.
+    var facets = tagFacets();
+    var activeKey = state.filterTag.toLowerCase();
+    if (activeKey && !facets.some(function (f) { return f.tag.toLowerCase() === activeKey; })) {
+      facets.unshift({ tag: state.filterTag, count: 0 });
+    }
+    var tagBox = el('div', 'sl-side-tags');
+    var tagHead = el('div', 'sl-side-heading-row');
+    tagHead.appendChild(el('p', 'sl-side-heading', 'Tags'));
+    tagBox.appendChild(tagHead);
+    if (!facets.length) {
+      tagBox.appendChild(el('p', 'sl-side-none', state.queries.length ? 'No tags in these results.' : 'No tags yet.'));
+    } else {
+      var all = loadPref(TAGS_KEY, 'off') === 'on';
+      var shown = all ? facets : facets.slice(0, TAGS_SHOWN);
+      // keep the active tag visible when the list is cut short
+      if (!all && activeKey && !shown.some(function (f) { return f.tag.toLowerCase() === activeKey; })) {
+        shown = shown.concat(facets.filter(function (f) { return f.tag.toLowerCase() === activeKey; }));
+      }
+      var tagList = el('div', 'sl-side-tag-list');
+      var findInput = null;
+      if (all && facets.length > TAG_FIND_AT) {
+        findInput = fid(el('input', 'sl-input sl-tag-find'), 'tag-find');
+        findInput.type = 'text';
+        findInput.placeholder = 'Find a tag';
+        findInput.setAttribute('aria-label', 'Find a tag');
+        findInput.value = state.tagFind || '';
+        tagBox.appendChild(findInput);
+      }
+      shown.forEach(function (pt) {
+        var on = pt.tag.toLowerCase() === activeKey;
+        var b = fid(el('button', 'sl-tag sl-tag-btn sl-side-tag' + (on ? ' active' : '')), 'ptag:' + pt.tag.toLowerCase());
+        b.type = 'button';
+        b.setAttribute('data-tag', pt.tag.toLowerCase());
+        b.appendChild(document.createTextNode(pt.tag));
+        b.appendChild(el('span', 'sl-side-tag-count', String(pt.count)));
+        b.title = on ? 'Stop filtering by this tag' : 'Show queries tagged ' + pt.tag;
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.setAttribute('aria-label', pt.tag + ', ' + pt.count + (pt.count === 1 ? ' query' : ' queries'));
+        b.addEventListener('click', function () { state.filterTag = on ? '' : pt.tag; render(); });
+        tagList.appendChild(b);
+      });
+      var noMatch = el('p', 'sl-side-none', 'No tags match.');
+      noMatch.hidden = true;
+      // Narrowing the list happens in place, so typing is never interrupted
+      var applyFind = function () {
+        var needle = (state.tagFind || '').trim().toLowerCase(), any = false;
+        Array.prototype.forEach.call(tagList.children, function (t) {
+          var hit = !needle || t.getAttribute('data-tag').indexOf(needle) !== -1;
+          t.hidden = !hit;
+          if (hit) any = true;
+        });
+        noMatch.hidden = any;
+      };
+      if (findInput) {
+        findInput.addEventListener('input', function () { state.tagFind = this.value; applyFind(); });
+        findInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && this.value) { e.preventDefault(); e.stopPropagation(); this.value = ''; state.tagFind = ''; applyFind(); }
+        });
+      }
+      tagBox.appendChild(tagList);
+      tagBox.appendChild(noMatch);
+      if (findInput) applyFind();
+      if (facets.length > TAGS_SHOWN) {
+        var more = fid(el('button', 'sl-link-btn sl-side-more',
+          all ? 'Show fewer tags' : 'Show all ' + facets.length + ' tags'), 'tags-more');
+        more.type = 'button';
+        more.setAttribute('aria-expanded', all ? 'true' : 'false');
+        more.addEventListener('click', function () {
+          savePref(TAGS_KEY, all ? 'off' : 'on');
+          if (all) state.tagFind = '';
+          render();
+        });
+        tagBox.appendChild(more);
+      }
+    }
+    side.appendChild(tagBox);
+
+    side.appendChild(el('hr', 'sl-side-divider'));
+    var meta = el('p', 'sl-side-meta');
+    meta.innerHTML = state.queries.length + ' saved ' +
+      (state.queries.length === 1 ? 'query' : 'queries') +
+      '<br><small>Stored in KV Store — shared across this Splunk instance.</small>';
+    side.appendChild(meta);
+    return side;
   }
 
   // Placeholder layout shown while the library loads, shaped like the real one
@@ -1152,14 +1257,30 @@ require([
     keepingFocus(function () {
       var main = document.getElementById('sl-main');
       if (main) { main.innerHTML = ''; renderMain(main); }
+      refreshSidebar();
     });
   }
 
+  // Rebuilds the sidebar in place, keeping its scroll position
+  function refreshSidebar() {
+    var col = $root[0].querySelector('.sl-side-col');
+    var old = col && col.querySelector('.sl-sidebar');
+    if (!old || state.loading) return;
+    var top = old.scrollTop, left = old.scrollLeft;
+    var side = buildSidebar();
+    col.replaceChild(side, old);
+    side.scrollTop = top;
+    side.scrollLeft = left;
+    watchStrip(side);
+  }
+
+  var VIEW_LABELS = { All: 'All queries' };
+  VIEW_LABELS[MINE] = 'My queries';
+  function viewLabel(cat) { return VIEW_LABELS[cat] || cat; }
+
   function pageTitle() {
     if (state.filterCat === STARRED) return 'Starred';
-    if (state.filterCat === MINE) return 'My queries';
-    if (state.filterCat === 'All') return 'All queries';
-    return state.filterCat;
+    return viewLabel(state.filterCat);
   }
 
   function renderMain(main) {

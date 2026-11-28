@@ -208,6 +208,70 @@ function check(ok, what) {
   check(await page.inputValue('.sl-search-input') === '' && (await cards().count()) === total && await active('.sl-search-input'),
     'Clear search and filters shows everything and returns to the search box');
 
+  // Sidebar filters: sections, live counts, Clear all, and the full tag list
+  check((await page.locator('.sl-sidebar > .sl-side-heading, .sl-sidebar .sl-side-heading-row .sl-side-heading').allTextContents()).join('|') === 'Library|Categories|Tags',
+    'the sidebar has Library, Categories and Tags sections');
+  check((await page.locator('.sl-cat-btn .sl-cat-left').allTextContents()).slice(0, 3).join('|') === 'All queries|Starred|My queries',
+    'the Library section lists All queries, Starred and My queries');
+  check(!(await page.isVisible('.sl-side-clear')), 'Clear all is hidden while nothing is filtered');
+  const countOf = cat => page.locator(`.sl-cat-btn[data-fid="cat:${cat}"] .sl-cat-count`).textContent().then(Number);
+  await page.focus('.sl-search-input');
+  await page.keyboard.type('dns');
+  await page.waitForTimeout(300);
+  const shownNow = await cards().count();
+  check(await countOf('All') === shownNow && shownNow < total, 'the All count follows the search as you type');
+  check(await active('.sl-search-input') && await page.inputValue('.sl-search-input') === 'dns',
+    'typing in search is not interrupted by the sidebar updating');
+  const catSum = await page.evaluate(() => [...document.querySelectorAll('.sl-cat-btn')].slice(3)
+    .reduce((n, b) => n + Number(b.querySelector('.sl-cat-count').textContent), 0));
+  check(catSum === shownNow, 'category counts add up to the matching queries');
+  check(await page.locator('.sl-cat-btn.sl-none').count() > 0, 'categories with no matches are shown quieter');
+  check(/, 1 query$|, \d+ queries$/.test(await page.getAttribute('.sl-cat-btn[data-fid="cat:All"]', 'aria-label')),
+    'sidebar buttons are announced as name and count');
+  const tagsNow = await page.locator('.sl-side-tag').evaluateAll(ts => ts.map(t => t.dataset.tag));
+  const cardTags = await cards().evaluateAll(cs => [...new Set(cs.flatMap(c => [...c.querySelectorAll('.sl-card-tags .sl-tag-btn')].map(t => t.textContent.toLowerCase())))]);
+  check(tagsNow.length > 0 && tagsNow.every(t => cardTags.includes(t)), 'the tag list narrows to tags in the results');
+  check(await page.isVisible('.sl-side-clear'), 'Clear all appears while filtering');
+  await page.locator('.sl-cat-btn', { hasText: 'Security' }).click();
+  await page.focus('.sl-side-clear');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  check(await page.inputValue('.sl-search-input') === '' && (await cards().count()) === total &&
+    await page.getAttribute('.sl-cat-btn[data-fid="cat:All"]', 'aria-pressed') === 'true' && await active('.sl-search-input'),
+    'Clear all resets the search and category and returns to the search box');
+  const tagTotal = await page.evaluate(() => {
+    const keys = new Set();
+    document.querySelectorAll('.sl-card-tags .sl-tag-btn').forEach(t => keys.add(t.textContent.toLowerCase()));
+    return keys.size;
+  });
+  if (tagTotal > 10) {
+    check(await page.locator('.sl-side-tag').count() === 10 && (await page.textContent('.sl-side-more')) === `Show all ${tagTotal} tags`,
+      'ten tags are listed, with Show all for the rest');
+    await page.focus('.sl-side-more');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    check(await page.locator('.sl-side-tag').count() === tagTotal && await focusedFid() === 'tags-more',
+      'Show all lists every tag and keeps focus on the button');
+    if (tagTotal > 12) {
+      await page.focus('.sl-tag-find');
+      await page.keyboard.type('auth');
+      const hits = await page.locator('.sl-side-tag:not([hidden])').evaluateAll(ts => ts.map(t => t.dataset.tag));
+      check(hits.length > 0 && hits.every(t => t.includes('auth')) && await active('.sl-tag-find'),
+        'Find a tag narrows the list as you type');
+      await page.keyboard.press('Escape');
+      check(await page.inputValue('.sl-tag-find') === '' && await page.locator('.sl-side-tag:not([hidden])').count() === tagTotal,
+        'Escape clears the tag finder');
+    }
+    const lastTag = await page.locator('.sl-side-tag').last().getAttribute('data-tag');
+    await page.locator('.sl-side-tag').last().click();
+    await page.click('.sl-side-more');
+    await page.waitForTimeout(300);
+    check(await page.locator(`.sl-side-tag[data-tag="${lastTag}"].active`).count() === 1,
+      'the active tag stays listed when the list is collapsed');
+    await page.click('.sl-tag-filter');
+    await page.waitForTimeout(200);
+  }
+
   // Clicking a tag filters to queries with that tag; the filter is in the URL
   await page.locator('.sl-tag-btn', { hasText: /^security$/ }).first().click();
   await page.waitForTimeout(200);
