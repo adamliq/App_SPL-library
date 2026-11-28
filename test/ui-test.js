@@ -197,7 +197,7 @@ function check(ok, what) {
   await page.waitForTimeout(200);
   await page.focus('.sl-search-input');
   let reachedEmpty = false;
-  for (let i = 0; i < 40 && !reachedEmpty; i++) {
+  for (let i = 0; i < 90 && !reachedEmpty; i++) {
     await page.keyboard.press('Tab');
     reachedEmpty = await active('.sl-empty-clear');
   }
@@ -209,8 +209,8 @@ function check(ok, what) {
     'Clear search and filters shows everything and returns to the search box');
 
   // Sidebar filters: sections, live counts, Clear all, and the full tag list
-  check((await page.locator('.sl-sidebar > .sl-side-heading, .sl-sidebar .sl-side-heading-row .sl-side-heading').allTextContents()).join('|') === 'Library|Categories|Tags',
-    'the sidebar has Library, Categories and Tags sections');
+  check((await page.locator('.sl-sidebar > .sl-side-heading, .sl-sidebar .sl-side-heading-row .sl-side-heading').allTextContents()).join('|').startsWith('Library|Categories|Tags|When|Indexes|Sourcetypes|Commands'),
+    'the sidebar has Library, Categories, Tags, When, Indexes, Sourcetypes and Commands sections');
   check((await page.locator('.sl-cat-btn .sl-cat-left').allTextContents()).slice(0, 3).join('|') === 'All queries|Starred|My queries',
     'the Library section lists All queries, Starred and My queries');
   check(!(await page.isVisible('.sl-side-clear')), 'Clear all is hidden while nothing is filtered');
@@ -508,6 +508,116 @@ function check(ok, what) {
   check(await page.inputValue('.sl-search-input') === token, 'reloading the URL restores the search');
   check(await isOpen(), 'reloading the URL re-opens the query');
   await page.fill('.sl-search-input', '');
+  await page.waitForTimeout(200);
+
+  // Search syntax: words in any order, "phrases", field:value and -exclusions
+  const results = async q => {
+    await page.fill('.sl-search-input', q);
+    await page.waitForTimeout(250);
+    return (await cards().evaluateAll(cs => cs.map(c => c.dataset.key))).join();
+  };
+  check(await results(`where ${token}`) === key, 'several search words match anywhere, in any order');
+  check(await results(`"stats count" ${token}`) === key && await results(`"count stats" ${token}`) === '',
+    'quoted words match as a phrase');
+  check(await results(`title:${token}`) === key && await results(`desc:${token}`) === '', 'title: and desc: search one field');
+  check(await results(`cmd:where index:_internal sourcetype:splunkd ${token}`) === key,
+    'cmd:, index: and sourcetype: search values read from the SPL');
+  check(await results(`${token} -cmd:where`) === '' && await results(`${token} -nothinglikethis`) === key, 'a leading - excludes');
+  check(await page.inputValue('.sl-sort-select') === 'best', 'searching switches the sort to Best match');
+  check((await card.locator('mark.sl-hit').count()) >= 2, 'search words are highlighted');
+  const facetVals = k => page.locator(`.sl-side-${k} .sl-side-chip`).evaluateAll(cs => cs.map(c => c.dataset.value).sort().join());
+  check(await facetVals('index') === '_internal' && await facetVals('sourcetype') === 'splunkd' && await facetVals('cmd') === 'stats,where',
+    'Indexes, Sourcetypes and Commands list what the matching SPL uses');
+  await page.fill('.sl-search-input', '');
+  await page.waitForTimeout(200);
+  check(await page.inputValue('.sl-sort-select') === 'newest' && await page.locator('.sl-sort-select option[value="best"]').count() === 0,
+    'clearing the search goes back to Newest');
+
+  // Facet filters from the SPL, as a chip that removes them
+  await page.evaluate(() => { location.hash = 'cmd=where&index=_internal'; });
+  await page.waitForTimeout(400);
+  check((await cards().count()) >= 1 && await card.isVisible(), 'filtering by a command and an index shows the matching queries');
+  check((await page.locator('.sl-filter-chip').allTextContents()).join('|') === 'index=_internal×|| where×',
+    'each active filter shows as a removable chip');
+  await page.click('.sl-filter-chip[data-fid="chip:cmd:where"]');
+  await page.waitForTimeout(200);
+  check(!hash().includes('cmd=') && hash().includes('index=_internal'), 'removing a chip removes only that filter');
+  await page.click('.sl-side-clear');
+  await page.waitForTimeout(200);
+
+  // Several categories at once, and several tags (any or all)
+  const sideCount = cat => page.locator(`.sl-cat-btn[data-fid="cat:${cat}"] .sl-cat-count`).textContent().then(Number);
+  const [sec, net] = [await sideCount('Security'), await sideCount('Network')];
+  await page.click('.sl-cat-btn[data-fid="cat:Security"]');
+  await page.click('.sl-cat-btn[data-fid="cat:Network"]');
+  await page.waitForTimeout(200);
+  const badges = await cards().evaluateAll(cs => cs.map(c => c.querySelector('.sl-badge').textContent));
+  check(badges.length === sec + net && badges.every(b => b === 'Security' || b === 'Network'),
+    'choosing two categories shows queries in either');
+  check(await page.textContent('.sl-page-title') === 'Security, Network', 'the heading names both categories');
+  await page.click('.sl-cat-btn[data-fid="cat:All"]');
+  const twoTags = await page.locator('.sl-side-tag').evaluateAll(ts => ts.slice(0, 2).map(t => t.dataset.tag));
+  for (const t of twoTags) await page.click(`.sl-side-tag[data-tag="${t}"]`);
+  await page.waitForTimeout(200);
+  const tagsOfCards = () => cards().evaluateAll(cs => cs.map(c => [...c.querySelectorAll('.sl-card-tags .sl-tag-btn')].map(t => t.textContent.toLowerCase())));
+  const anyRows = await tagsOfCards();
+  check(anyRows.length > 0 && anyRows.every(ts => twoTags.some(t => ts.includes(t))), 'two tags with Any shows queries with either');
+  await page.click('.sl-mode-btn[data-fid="tagmode:all"]');
+  await page.waitForTimeout(200);
+  const allRows = await tagsOfCards();
+  check(allRows.length <= anyRows.length && allRows.every(ts => twoTags.every(t => ts.includes(t))) && hash().includes('tagmode=all'),
+    'with All, only queries with both tags');
+  check(await page.isVisible('.sl-chips-clear'), 'Clear all appears beside the chips once there are several');
+  await page.click('.sl-chips-clear');
+  await page.waitForTimeout(200);
+
+  // When: added, edited or used recently; Added by
+  await page.selectOption('.sl-time-select', 'added:7');
+  await page.waitForTimeout(200);
+  const optText = await page.locator('.sl-time-select option[value="added:7"]').textContent();
+  check(await card.isVisible() && optText.endsWith(`(${await cards().count()})`), 'Added in the last 7 days shows new queries, with a count');
+  await page.selectOption('.sl-time-select', '');
+  await page.waitForTimeout(200);
+  if (await page.locator(`.sl-side-author .sl-side-chip[data-value="${USER}"]`).count()) {
+    await page.click(`.sl-side-author .sl-side-chip[data-value="${USER}"]`);
+    await page.waitForTimeout(200);
+    check(await card.isVisible() && (await cards().count()) === await sideCount('Mine'), 'Added by filters by who added a query');
+    await page.click('.sl-side-clear');
+    await page.waitForTimeout(200);
+  }
+
+  // No results: the empty state says which filter to drop
+  await page.click('.sl-cat-btn[data-fid="cat:Network"]');
+  await page.fill('.sl-search-input', token);
+  await page.waitForTimeout(250);
+  const tip = page.locator('.sl-empty-tip', { hasText: 'Network' });
+  check(await tip.count() === 1 && /: 1 query$/.test(await tip.textContent()), 'with no results, a tip says how many dropping a filter would show');
+  await tip.click();
+  await page.waitForTimeout(200);
+  check(await card.isVisible() && !hash().includes('cat=Network'), 'following the tip drops that filter');
+  await page.click('.sl-side-clear');
+  await page.waitForTimeout(200);
+
+  // Narrow screens: a Filters button opens every filter in a panel
+  await page.evaluate(() => { document.getElementById('spl-library-root').style.width = '480px'; });
+  await page.waitForTimeout(300);
+  check(await page.isVisible('.sl-filters-btn'), 'narrow screens show a Filters button');
+  await page.focus('.sl-filters-btn');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  check(await page.isVisible('.sl-drawer') && await active('.sl-drawer-close'), 'it opens the filters panel, focused on Close');
+  const panelTag = await page.locator('.sl-drawer .sl-side-tag').first().getAttribute('data-tag');
+  await page.focus('.sl-drawer .sl-side-tag');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(250);
+  check(await active('.sl-drawer') && await focusedFid() === `ptag:${panelTag}`, 'choosing a filter in the panel keeps focus there');
+  await snap('light-filters-panel');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+  check(!(await page.isVisible('.sl-drawer')) && await active('.sl-filters-btn') &&
+    (await page.textContent('.sl-filters-n')) === '1', 'Escape closes the panel, back on Filters, which counts the active filter');
+  await page.click('.sl-filter-chip');
+  await page.evaluate(() => { document.getElementById('spl-library-root').style.width = ''; });
   await page.waitForTimeout(200);
 
   // Copy link, then follow it in a new tab

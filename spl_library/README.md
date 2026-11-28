@@ -19,15 +19,23 @@ private_classic check sets (0 failures; every build is checked):
   query list centred at a readable width on wide screens
 - Card-based interface with light and dark themes (toggle in the top bar)
 - Layout adapts to the window width; categories become a chip strip on narrow screens
-- Full-text search across titles, descriptions, tags, and SPL, with matches
-  highlighted on the cards
-- A filter sidebar in three sections: Library (All queries, Starred, My
-  queries), Categories and Tags. Every count follows the search and the other
-  filters as you type, categories with no matches are greyed, and Clear all
-  resets the search, category and tag at once
-- Tags: the ten most used in the current results, Show all for the rest (with
-  a Find a tag box when there are many); click any tag there or on a card to
-  filter by it
+- Search across titles, descriptions, tags and SPL, with matches highlighted:
+  words match in any order, "quoted words" match as a phrase, field:word
+  searches one field (title, desc, tag, spl, index, sourcetype, cmd, author,
+  cat) and -word excludes. While searching, results are sorted by best match
+  (title matches first)
+- A filter sidebar: Library (All queries, Starred, My queries), Categories,
+  Tags, When (added, edited or used in the last 7 or 30 days), and Indexes,
+  Sourcetypes and Commands read automatically from each query's SPL, plus
+  Added by once several people have added queries. Every count follows the
+  search and the other filters as you type
+- Choose several categories, tags or values at once (a query matches any of
+  them; tags can require all instead). Each active filter shows as a chip above
+  the results that removes it, and Clear all resets everything
+- Tags and the other value lists show the most common first, with Show all
+  for the rest and a find box when there are many
+- When nothing matches, the page says which filter to drop to get results back
+- On narrow screens a Filters button opens every filter in a side panel
 - Admins can add, rename, recolor, reorder and delete categories (Manage, next
   to the Category heading). Renaming carries the queries along; deleting a
   category moves its queries to Other, which cannot be removed

@@ -77,7 +77,11 @@ SPL and search-match highlighting, tag filtering, line wrapping, the sticky
 top bar and sidebar, the compact view, the discard prompt, Escape and Tab in
 dialogs, the top menu (in place of Splunk's left app rail) and the app's icon, Undo after delete (and keyboard focus moving to it), the More menu,
 Duplicate, the form's SPL preview, edit history, Mine, the filter sidebar (live
-counts while typing, Clear all, Show all tags and Find a tag), the empty
+counts while typing, Clear all, Show all tags and Find a tag), search syntax
+(words in any order, phrases, field:value, -exclusions, Best match), the
+Indexes, Sourcetypes, Commands, When and Added by filters, choosing several
+categories and tags (any or all), the filter chips, the empty state's
+suggestions, the narrow-screen Filters panel, the empty
 state's Clear button, shareable links
 (including following a copied link in a new tab), stars, usage counts and
 sorting, loading placeholders and retries (by intercepting the app's requests),
