@@ -18,7 +18,16 @@ require([
   var USAGE_COLLECTION = 'spl_library_usage';     // one doc per query: { _key: query key, count }
   var STARRED = 'Starred';
   var MINE = 'Mine';                   // queries the current user added
-  var SORTS = { newest: 'Newest', title: 'Title (A–Z)', used: 'Most used' };
+  // 'best' (relevance) is offered only while searching
+  var SORTS = { best: 'Best match', newest: 'Newest', title: 'Title (A–Z)', used: 'Most used' };
+  // Filters read from each query: SPL-derived ones, plus who added it
+  var FACETS = ['index', 'sourcetype', 'cmd', 'author'];
+  var FACET_TITLES = { index: 'Indexes', sourcetype: 'Sourcetypes', cmd: 'Commands', author: 'Added by' };
+  var TIMES = {
+    'added:7': 'Added in the last 7 days', 'added:30': 'Added in the last 30 days',
+    'edited:7': 'Edited in the last 7 days', 'edited:30': 'Edited in the last 30 days',
+    'used:7': 'Used in the last 7 days', 'used:30': 'Used in the last 30 days'
+  };
 
   var CAT_COLLECTION = 'spl_library_categories'; // { _key, name, color, order }
   var OTHER = 'Other';                 // fallback category: cannot be renamed or deleted
@@ -116,7 +125,11 @@ require([
   /* ── State ────────────────────────────────────────────────── */
   var state = {
     queries: [], categories: DEFAULT_CATEGORIES.slice(), canManageCats: false,
-    search: '', filterCat: 'All', filterTag: '', sort: 'newest', view: loadPref(VIEW_KEY, 'cards'),
+    // scope: All, Starred or Mine. cats, tags and facets hold any number of
+    // values each (a query matches any of them; tags can require all instead)
+    search: '', scope: 'All', cats: [], tags: [], tagMode: 'any',
+    facets: { index: [], sourcetype: [], cmd: [], author: [] }, time: '', drawer: false,
+    sort: 'newest', view: loadPref(VIEW_KEY, 'cards'), lastUsed: {},
     retrying: null, loadFailed: false, catDraft: null, catError: null,
     favorites: [], usage: {}, wrap: loadPref(WRAP_KEY, 'on') !== 'off',
     modal: null, form: null, tagInput: '', formSnapshot: null, confirmDiscard: false,
@@ -128,12 +141,31 @@ require([
   /* ── Shareable URL ────────────────────────────────────────── */
   // View state lives in the fragment (#q=..&cat=..&sort=..&open=..) because
   // Splunk uses query-string parameters for its own dashboard tokens.
+  function uniqLower(list) {
+    var seen = {};
+    return list.filter(function (v) {
+      var k = String(v).toLowerCase();
+      if (!k || seen[k]) return false;
+      seen[k] = true;
+      return true;
+    });
+  }
+
+  // cat may repeat: Starred or Mine set the scope, anything else is a category
+  // (so older links such as #cat=Security and #cat=Starred still work)
   function readHash() {
     var p = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    var cat = p.get('cat');
-    state.filterCat = cat || 'All';   // checked against the loaded categories by normalizeFilters()
+    state.scope = 'All';
+    state.cats = [];
+    p.getAll('cat').forEach(function (c) {
+      if (c === STARRED || c === MINE) state.scope = c;
+      else if (c && c !== 'All' && state.cats.indexOf(c) === -1) state.cats.push(c);
+    });
     state.search = p.get('q') || '';
-    state.filterTag = p.get('tag') || '';
+    state.tags = uniqLower(p.getAll('tag').map(function (t) { return t.toLowerCase(); }));
+    state.tagMode = p.get('tagmode') === 'all' ? 'all' : 'any';
+    FACETS.forEach(function (k) { state.facets[k] = uniqLower(p.getAll(k).map(function (v) { return v.toLowerCase(); })); });
+    state.time = TIMES.hasOwnProperty(p.get('time')) ? p.get('time') : '';
     state.sort = SORTS.hasOwnProperty(p.get('sort')) ? p.get('sort') : 'newest';
     state.pendingOpen = p.get('open') || null;
     state.pendingNew = p.has('new');
@@ -142,9 +174,13 @@ require([
   function writeHash() {
     var p = new URLSearchParams();
     if (state.search) p.set('q', state.search);
-    if (state.filterCat !== 'All') p.set('cat', state.filterCat);
-    if (state.filterTag) p.set('tag', state.filterTag);
-    if (state.sort !== 'newest') p.set('sort', state.sort);
+    if (state.scope !== 'All') p.append('cat', state.scope);
+    state.cats.forEach(function (c) { p.append('cat', c); });
+    state.tags.forEach(function (t) { p.append('tag', t); });
+    if (state.tags.length > 1 && state.tagMode === 'all') p.set('tagmode', 'all');
+    FACETS.forEach(function (k) { state.facets[k].forEach(function (v) { p.append(k, v); }); });
+    if (state.time) p.set('time', state.time);
+    if (state.sort !== 'newest' && (state.sort !== 'best' || state.search)) p.set('sort', state.sort);
     if (state.linkKey && state.expanded[state.linkKey]) p.set('open', state.linkKey);
     var hash = p.toString();
     var base = window.location.pathname + window.location.search;
@@ -167,11 +203,7 @@ require([
       state.notice = 'The linked query was not found. It may have been deleted.';
       return null;
     }
-    if (!filtered().some(function (q) { return q._key === key; })) {
-      state.filterCat = 'All';
-      state.filterTag = '';
-      state.search = '';
-    }
+    if (!filtered().some(function (q) { return q._key === key; })) resetFilters();
     state.expanded[key] = true;
     state.linkKey = key;
     return key;
@@ -218,6 +250,7 @@ require([
         state.usage = {};
         (Array.isArray(usage) ? usage : []).forEach(function (u) {
           state.usage[u._key] = Number(u.count) || 0;
+          if (u.last_used) state.lastUsed[u._key] = u.last_used;
         });
         var entry = catConfig && catConfig.entry && catConfig.entry[0];
         state.canManageCats = !!(entry && entry.acl && entry.acl.can_write);
@@ -269,10 +302,15 @@ require([
   }
 
   function normalizeFilters() {
-    if (state.filterCat !== 'All' && state.filterCat !== STARRED && state.filterCat !== MINE &&
-        !findCategory(state.filterCat)) {
-      state.filterCat = 'All';
-    }
+    state.cats = state.cats.filter(findCategory);
+    if (state.scope !== STARRED && state.scope !== MINE) state.scope = 'All';
+  }
+
+  function resetFilters() {
+    state.search = ''; state.scope = 'All'; state.cats = []; state.tags = []; state.tagMode = 'any';
+    FACETS.forEach(function (k) { state.facets[k] = []; });
+    state.time = '';
+    if (state.sort === 'best') state.sort = 'newest';
   }
 
   function seed() {
@@ -411,6 +449,7 @@ require([
       state.queries.push(doc);
       if (snap.uses) {
         state.usage[doc._key] = snap.uses;
+        state.lastUsed[doc._key] = new Date().toISOString();
         kv('POST', '/batch_save', [{ _key: doc._key, count: snap.uses, last_used: new Date().toISOString() }],
            USAGE_COLLECTION);
       }
@@ -455,6 +494,7 @@ require([
   function recordUse(key) {
     var n = (state.usage[key] || 0) + 1;
     state.usage[key] = n;
+    state.lastUsed[key] = new Date().toISOString();
     // The KV Store has no atomic increment; simultaneous clicks by two people
     // can drop a count, which is acceptable for a popularity ranking.
     kv('POST', '/batch_save', [{ _key: key, count: n, last_used: new Date().toISOString() }],
@@ -486,47 +526,178 @@ require([
     var byTitle = function (a, b) {
       return String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' });
     };
+    var scores = {};
+    var best = function (a, b) { return scores[b._key] - scores[a._key] || newest(a, b); };
     var order = {
+      best: best,
       newest: newest,
       title: byTitle,
       used: function (a, b) { return (state.usage[b._key] || 0) - (state.usage[a._key] || 0) || newest(a, b); }
-    }[state.sort] || newest;
-    return state.queries.filter(function (q) { return matches(q); }).sort(order);
+    }[effectiveSort()] || newest;
+    var rows = state.queries.filter(function (q) { return matches(q); });
+    if (order === best) rows.forEach(function (q) { scores[q._key] = relevance(q); });
+    return rows.sort(order);
   }
 
-  function inView(q, cat) {
-    return cat === 'All' || (cat === STARRED ? isFavorite(q._key)
-      : cat === MINE ? q.author === currentUser() : q.category === cat);
+  function effectiveSort() { return state.sort === 'best' && !searchTerms().length ? 'newest' : state.sort; }
+
+  function inScope(q, scope) {
+    return scope === 'All' || (scope === STARRED ? isFavorite(q._key) : q.author === currentUser());
   }
 
-  // Whether a query passes the current search, category and tag; skip leaves
-  // one of them out, which is how the sidebar's live counts are worked out
+  /* ── Search syntax ────────────────────────────────────────────
+     Words match anywhere, in any order; "quoted words" match as a phrase;
+     field:word looks in one field only; a leading - excludes. */
+  var SEARCH_FIELDS = {
+    title: 'title', desc: 'description', description: 'description', tag: 'tag', tags: 'tag',
+    spl: 'spl', author: 'author', by: 'author', cat: 'category', category: 'category',
+    index: 'index', sourcetype: 'sourcetype', st: 'sourcetype', cmd: 'cmd', command: 'cmd'
+  };
+  var parsedFor = null, parsedTerms = [];
+  function searchTerms() {
+    if (parsedFor === state.search) return parsedTerms;
+    var terms = [], re = /(-?)(?:([A-Za-z]+):)?(?:"([^"]*)"?|(\S+))/g, m;
+    while ((m = re.exec(state.search))) {
+      var field = m[2] ? SEARCH_FIELDS[m[2].toLowerCase()] : null;
+      var text = m[3] !== undefined ? m[3] : m[4];
+      // "sourcetype:splunk:x" style text that is not one of our fields is searched as typed
+      if (m[2] && !field) text = m[2] + ':' + text;
+      if (!text) continue;
+      terms.push({ neg: m[1] === '-', field: field, text: text.toLowerCase() });
+    }
+    parsedFor = state.search;
+    parsedTerms = terms;
+    return terms;
+  }
+
+  function fieldText(q, f) {
+    if (f === 'title') return q.title;
+    if (f === 'description') return q.description;
+    if (f === 'tag') return tagsOf(q).join('\n');
+    if (f === 'spl') return q.spl;
+    if (f === 'author') return q.author;
+    if (f === 'category') return q.category;
+    if (f === 'index' || f === 'sourcetype' || f === 'cmd') return splMeta(q.spl)[f].join('\n');
+    return [q.title, q.description, q.spl, tagsOf(q).join(' ')].join('\n');
+  }
+
+  function termHits(q, t) { return String(fieldText(q, t.field) || '').toLowerCase().indexOf(t.text) !== -1; }
+
+  // Higher for matches in the title, then tags, then the description, then the SPL
+  function relevance(q) {
+    var score = 0;
+    searchTerms().forEach(function (t) {
+      if (t.neg) return;
+      if (t.field) { score += 4; return; }
+      var title = String(q.title || '').toLowerCase();
+      if (title.indexOf(t.text) !== -1) score += new RegExp('(^|\\W)' + t.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(title) ? 12 : 8;
+      if (tagsOf(q).some(function (x) { return x.toLowerCase() === t.text; })) score += 6;
+      else if (tagsOf(q).join(' ').toLowerCase().indexOf(t.text) !== -1) score += 3;
+      if (String(q.description || '').toLowerCase().indexOf(t.text) !== -1) score += 3;
+      if (String(q.spl || '').toLowerCase().indexOf(t.text) !== -1) score += 1;
+    });
+    return score;
+  }
+
+  // Search words to highlight in one field of a card
+  function needles(field) {
+    return searchTerms().filter(function (t) {
+      return !t.neg && (!t.field || t.field === field ||
+        (field === 'spl' && (t.field === 'index' || t.field === 'sourcetype' || t.field === 'cmd')));
+    }).map(function (t) { return t.text; });
+  }
+
+  /* ── Values read from the SPL ─────────────────────────────── */
+  var metaCache = {};
+  function splMeta(spl) {
+    spl = String(spl || '');
+    if (metaCache.hasOwnProperty(spl)) return metaCache[spl];
+    var m = { index: [], sourcetype: [], cmd: [] };
+    var add = function (k, v) {
+      v = String(v || '').toLowerCase();
+      if (v && v !== '*' && m[k].indexOf(v) === -1) m[k].push(v);
+    };
+    var re = /(?:^|[^\w.])(index|sourcetype)\s*(?:=|::)\s*(?:"([^"]*)"|'([^']*)'|([^\s|()\[\]"']+))/gi, r;
+    while ((r = re.exec(spl))) add(r[1].toLowerCase(), r[2] !== undefined ? r[2] : r[3] !== undefined ? r[3] : r[4]);
+    tokenizeSpl(spl).forEach(function (tk) { if (tk.t === 'cmd') add('cmd', spl.slice(tk.s, tk.e)); });
+    metaCache[spl] = m;
+    return m;
+  }
+
+  function facetValues(q, k) {
+    return k === 'author' ? [String(q.author || '').toLowerCase()].filter(Boolean) : splMeta(q.spl)[k];
+  }
+
+  function inTime(q, spec) {
+    var parts = (spec || state.time).split(':'), since = Date.now() - Number(parts[1]) * 864e5;
+    var when = parts[0] === 'added' ? q.created_at
+      : parts[0] === 'edited' ? (q.updated_by ? q.updated_at : null)
+      : state.lastUsed[q._key];
+    var t = when ? Date.parse(when) : NaN;
+    return !isNaN(t) && t >= since - 864e5;   // dates are whole days, so allow the day itself
+  }
+
+  // Whether a query passes every filter; skip leaves one out (scope, cats,
+  // tags, a facet, time or search), which is how the live counts are worked out
   function matches(q, skip) {
-    skip = skip || {};
-    if (!skip.cat && !inView(q, state.filterCat)) return false;
-    var tag = state.filterTag.toLowerCase();
-    if (!skip.tag && tag && !tagsOf(q).some(function (t) { return t.toLowerCase() === tag; })) return false;
-    var s = state.search.toLowerCase();
-    return !s || [q.title, q.description, q.spl, q.tags].join(' ').toLowerCase().indexOf(s) !== -1;
+    if (skip !== 'scope' && !inScope(q, state.scope)) return false;
+    if (skip !== 'cats' && state.cats.length && state.cats.indexOf(q.category) === -1) return false;
+    if (skip !== 'tags' && state.tags.length) {
+      var have = tagsOf(q).map(function (t) { return t.toLowerCase(); });
+      var test = function (t) { return have.indexOf(t.toLowerCase()) !== -1; };
+      if (!(state.tagMode === 'all' ? state.tags.every(test) : state.tags.some(test))) return false;
+    }
+    for (var i = 0; i < FACETS.length; i++) {
+      var k = FACETS[i], want = state.facets[k];
+      if (skip === k || !want.length) continue;
+      var vals = facetValues(q, k);
+      if (!want.some(function (v) { return vals.indexOf(v) !== -1; })) return false;
+    }
+    if (skip !== 'time' && state.time && !inTime(q)) return false;
+    if (skip === 'search') return true;
+    return searchTerms().every(function (t) { return termHits(q, t) !== t.neg; });
   }
 
-  function filtersActive() { return !!(state.search || state.filterCat !== 'All' || state.filterTag); }
+  function filtersActive() {
+    return !!(state.search || state.scope !== 'All' || state.cats.length || state.tags.length || state.time ||
+      FACETS.some(function (k) { return state.facets[k].length; }));
+  }
 
-  // How many queries each view and category would show, given the search and tag
+  // How many queries each scope and category would show, given the other filters
   function counts() {
-    var pool = state.queries.filter(function (q) { return matches(q, { cat: true }); });
     var c = {};
-    ['All', STARRED, MINE].concat(categoryNames()).forEach(function (cat) {
-      c[cat] = pool.filter(function (q) { return inView(q, cat); }).length;
+    var pool = state.queries.filter(function (q) { return matches(q, 'scope'); });
+    ['All', STARRED, MINE].forEach(function (sc) {
+      c[sc] = pool.filter(function (q) { return inScope(q, sc); }).length;
+    });
+    pool = state.queries.filter(function (q) { return matches(q, 'cats'); });
+    categoryNames().forEach(function (cat) {
+      c[cat] = pool.filter(function (q) { return q.category === cat; }).length;
     });
     return c;
   }
 
-  // Tags among the queries the search and category leave, most used first
+  // Values of one facet among the queries the other filters leave, most common first
+  function facetCounts(k) {
+    var counts = {}, names = {};
+    state.queries.forEach(function (q) {
+      if (!matches(q, k)) return;
+      facetValues(q, k).forEach(function (v) {
+        counts[v] = (counts[v] || 0) + 1;
+        if (!names[v]) names[v] = k === 'author' ? q.author : v;
+      });
+    });
+    return Object.keys(counts)
+      .sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); })
+      .map(function (v) { return { value: v, label: names[v], count: counts[v] }; });
+  }
+
+  // Tags among the queries the other filters leave, most used first. With
+  // "all" selected tags must match together, so counts include the current tags.
   function tagFacets() {
     var counts = {}, names = {};
     state.queries.forEach(function (q) {
-      if (!matches(q, { tag: true })) return;
+      if (!matches(q, state.tagMode === 'all' ? null : 'tags')) return;
       var seen = {};
       tagsOf(q).forEach(function (t) {
         var k = t.toLowerCase();
@@ -538,7 +709,7 @@ require([
     });
     return Object.keys(counts)
       .sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); })
-      .map(function (k) { return { tag: names[k], count: counts[k] }; });
+      .map(function (k) { return { value: k, label: names[k], count: counts[k] }; });
   }
 
   /* ── Render ───────────────────────────────────────────────── */
@@ -555,6 +726,7 @@ require([
                  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">';
   var ICONS = {
     search:  SVG_OPEN + '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+    filter:  SVG_OPEN + '<path d="M4 6h16M7 12h10M10 18h4"/></svg>',
     sun:     SVG_OPEN + '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4' +
              'M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     moon:    SVG_OPEN + '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
@@ -581,11 +753,13 @@ require([
   }
 
   // While searching, preview the line that contains the match instead of the first line.
-  function previewLine(spl, needle) {
-    if (needle) {
-      var lines = String(spl || '').split('\n'), n = needle.toLowerCase();
+  function previewLine(spl, words) {
+    words = [].concat(words || []).filter(Boolean);
+    if (words.length) {
+      var lines = String(spl || '').split('\n');
       for (var i = 0; i < lines.length; i++) {
-        if (lines[i].toLowerCase().indexOf(n) !== -1) return lines[i].trim();
+        var low = lines[i].toLowerCase();
+        if (words.some(function (w) { return low.indexOf(w.toLowerCase()) !== -1; })) return lines[i].trim();
       }
     }
     return firstLine(spl);
@@ -642,12 +816,24 @@ require([
     return out;
   }
 
-  function matchRanges(text, needle) {
-    var out = [], hay = text.toLowerCase(), n = (needle || '').toLowerCase();
+  // Ranges of text matching any of the words, merged where they overlap
+  function matchRanges(text, words) {
+    var out = [], hay = text.toLowerCase();
     // Lower-casing can change length for a few Unicode characters; skip highlighting then
-    if (!n || hay.length !== text.length) return out;
-    for (var i = hay.indexOf(n); i !== -1; i = hay.indexOf(n, i + n.length)) out.push([i, i + n.length]);
-    return out;
+    if (hay.length !== text.length) return out;
+    [].concat(words || []).forEach(function (w) {
+      var n = String(w || '').toLowerCase();
+      if (!n) return;
+      for (var i = hay.indexOf(n); i !== -1; i = hay.indexOf(n, i + n.length)) out.push([i, i + n.length]);
+    });
+    out.sort(function (a, b) { return a[0] - b[0]; });
+    var merged = [];
+    out.forEach(function (r) {
+      var last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push(r.slice());
+    });
+    return merged;
   }
 
   // Appends text to parent as token spans, wrapping search matches in <mark>.
@@ -942,11 +1128,14 @@ require([
     var a = document.activeElement;
     var inside = a && a !== document.body && $root[0].contains(a) && !a.closest('.sl-modal, .sl-toast, .sl-menu');
     var id = inside ? a.getAttribute('data-fid') : null;
+    var inDrawer = inside && !!a.closest('.sl-drawer');
     build();
     if (!inside || state.modal) return;
     var now = document.activeElement;
     if (now && now !== document.body && document.contains(now)) return;
-    var target = id && $root[0].querySelector('[data-fid="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+    // the same control can exist in the page and in the filters panel; prefer the one used
+    var scope = (inDrawer && $root[0].querySelector('.sl-drawer')) || $root[0];
+    var target = id && scope.querySelector('[data-fid="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
     if (target && target.offsetParent !== null && !target.disabled) target.focus({ preventScroll: true });
     else focusSearch(true);
   }
@@ -955,6 +1144,8 @@ require([
 
   function build() {
     closeMenu(false);
+    var oldDrawer = $root[0].querySelector('.sl-drawer .sl-sidebar');
+    var drawerScroll = oldDrawer ? oldDrawer.scrollTop : 0;
     $root.empty();
     var root = $root[0];
     if (toast) root.appendChild(toast);
@@ -981,8 +1172,8 @@ require([
     var nav = el('nav', 'sl-topnav');
     nav.setAttribute('aria-label', 'SPL Library menu');
     [
-      ['Query Library', '#', state.filterCat !== STARRED, 'nav:library'],
-      ['Starred', '#cat=Starred', state.filterCat === STARRED, 'nav:starred'],
+      ['Query Library', '#', state.scope !== STARRED, 'nav:library'],
+      ['Starred', '#cat=Starred', state.scope === STARRED, 'nav:starred'],
       ['Search', 'search', false, 'nav:search']
     ].forEach(function (item) {
       var a = fid(el('a', 'sl-topnav-link' + (item[2] ? ' active' : ''), item[0]), item[3]);
@@ -999,8 +1190,13 @@ require([
     sInput.type = 'text';
     sInput.placeholder = 'Search queries, tags, SPL…';
     sInput.setAttribute('aria-label', 'Search queries');
+    sInput.title = 'Words match in any order. Use "quotes" for a phrase, field:word to search one field ' +
+      '(title, desc, tag, spl, index, sourcetype, cmd, author, cat) and -word to exclude.';
     sInput.value = state.search;
     function setSearch(v) {
+      // Searching switches the default Newest sort to Best match, and back again
+      if (v && !state.search && state.sort === 'newest') state.sort = 'best';
+      if (!v && state.sort === 'best') state.sort = 'newest';
       state.search = v;
       sw.classList.toggle('has-value', !!v);
       renderMainOnly();   // also refreshes the sidebar's counts
@@ -1063,24 +1259,37 @@ require([
     app.appendChild(layout);
     renderMain(main);
 
+    if (state.drawer) {
+      root.appendChild(renderDrawer());
+      root.querySelector('.sl-drawer .sl-sidebar').scrollTop = drawerScroll;
+    }
     if (state.modal === 'categories') root.appendChild(renderCategoryModal());
     else if (state.modal) root.appendChild(renderModal());
   }
 
   /* ── Sidebar: filters ─────────────────────────────────────── */
   var TAGS_SHOWN = 10;      // tags listed before "Show all"
-  var TAG_FIND_AT = 12;     // with more tags than this, a find box appears
+  var FACET_SHOWN = 6;      // values listed in the other chip sections
+  var FIND_AT = 12;         // with more values than this, a find box appears
   var TAGS_KEY = 'spl_library_all_tags';
 
-  function sideButton(cat, n) {
-    var active = state.filterCat === cat;
+  function countLabel(name, n) { return name + ', ' + n + (n === 1 ? ' query' : ' queries'); }
+
+  function toggleIn(list, v) {
+    var i = list.indexOf(v);
+    if (i === -1) list.push(v); else list.splice(i, 1);
+  }
+
+  // Library rows (scope: one at a time) and category rows (any number at once)
+  function sideButton(cat, n, isScope) {
+    var active = isScope ? state.scope === cat : state.cats.indexOf(cat) !== -1;
     var btn = fid(el('button', 'sl-cat-btn' + (active ? ' active' : '') + (n ? '' : ' sl-none') +
       (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : '')), 'cat:' + cat);
     btn.type = 'button';
-    var s = cat !== 'All' && cat !== STARRED && cat !== MINE ? catStyle(cat) : null;
+    var s = isScope ? null : catStyle(cat);
     if (active && s) btn.style.color = s.text;
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    btn.setAttribute('aria-label', viewLabel(cat) + ', ' + n + (n === 1 ? ' query' : ' queries'));
+    btn.setAttribute('aria-label', countLabel(viewLabel(cat), n));
     var left = el('span', 'sl-cat-left');
     if (cat === STARRED) {
       left.appendChild(icon('sl-cat-star', 'starOn'));
@@ -1091,21 +1300,118 @@ require([
       var dot = el('span', 'sl-cat-dot');
       dot.style.background = s.accent;
       left.appendChild(dot);
+      btn.title = active ? 'Stop filtering by ' + cat : 'Show queries in ' + cat + ' (choose several to combine them)';
     }
     left.appendChild(document.createTextNode(viewLabel(cat)));
     btn.appendChild(left);
     btn.appendChild(el('span', 'sl-cat-count', String(n)));
-    btn.addEventListener('click', function () { state.filterCat = cat; render(); });
+    btn.addEventListener('click', function () {
+      if (isScope) {
+        state.scope = cat;
+        if (cat === 'All') state.cats = [];   // "All queries" really means all of them
+      } else {
+        toggleIn(state.cats, cat);
+      }
+      render();
+    });
     return btn;
   }
 
   function clearFilters() {
-    state.search = ''; state.filterCat = 'All'; state.filterTag = '';
+    resetFilters();
+    state.drawer = false;
     render();
     focusSearch();
   }
 
-  function buildSidebar() {
+  // A section of filter chips: tags, indexes, sourcetypes, commands or authors.
+  // Values already chosen are always listed, even when nothing else matches them.
+  function chipSection(o) {
+    var box = el('div', 'sl-side-section ' + o.cls);
+    var head = el('div', 'sl-side-heading-row');
+    head.appendChild(el('p', 'sl-side-heading', o.title));
+    if (o.headExtra) head.appendChild(o.headExtra);
+    box.appendChild(head);
+    var items = o.items.slice();
+    o.selected.slice().reverse().forEach(function (v) {
+      if (!items.some(function (i) { return i.value === v; })) items.unshift({ value: v, label: v, count: 0 });
+    });
+    if (!items.length) {
+      box.appendChild(el('p', 'sl-side-none', o.empty));
+      return box;
+    }
+    var all = loadPref(o.prefKey, 'off') === 'on';
+    var shown = all ? items : items.slice(0, o.shown);
+    if (!all) {
+      o.selected.forEach(function (v) {
+        if (!shown.some(function (i) { return i.value === v; })) shown = shown.concat(items.filter(function (i) { return i.value === v; }));
+      });
+    }
+    var list = el('div', 'sl-side-tag-list');
+    var find = null;
+    state.finds = state.finds || {};
+    if (all && items.length > FIND_AT) {
+      find = fid(el('input', 'sl-input sl-side-find ' + o.findCls), o.findFid);
+      find.type = 'text';
+      find.placeholder = 'Find ' + o.noun;
+      find.setAttribute('aria-label', 'Find ' + o.noun);
+      find.value = state.finds[o.key] || '';
+      box.appendChild(find);
+    }
+    shown.forEach(function (item) {
+      var on = o.selected.indexOf(item.value) !== -1;
+      var b = fid(el('button', 'sl-tag sl-tag-btn ' + o.chipCls + (on ? ' active' : '')), o.chipFid + item.value);
+      b.type = 'button';
+      b.setAttribute(o.dataAttr, item.value);
+      b.appendChild(document.createTextNode(o.prefix ? o.prefix + item.label : item.label));
+      b.appendChild(el('span', 'sl-side-tag-count', String(item.count)));
+      b.title = on ? 'Stop filtering by ' + item.label : 'Show queries with ' + (o.prefix || '') + item.label;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.setAttribute('aria-label', countLabel((o.prefix || '') + item.label, item.count));
+      b.addEventListener('click', function () { o.onToggle(item.value); render(); });
+      list.appendChild(b);
+    });
+    var noMatch = el('p', 'sl-side-none', 'Nothing matches.');
+    noMatch.hidden = true;
+    // Narrowing happens in place, so typing in the find box is never interrupted
+    var applyFind = function () {
+      var needle = (state.finds[o.key] || '').trim().toLowerCase(), any = false;
+      Array.prototype.forEach.call(list.children, function (t) {
+        var hit = !needle || t.getAttribute(o.dataAttr).indexOf(needle) !== -1;
+        t.hidden = !hit;
+        if (hit) any = true;
+      });
+      noMatch.hidden = any;
+    };
+    if (find) {
+      find.addEventListener('input', function () { state.finds[o.key] = this.value; applyFind(); });
+      find.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && this.value) {
+          e.preventDefault(); e.stopPropagation();
+          this.value = ''; state.finds[o.key] = ''; applyFind();
+        }
+      });
+    }
+    box.appendChild(list);
+    box.appendChild(noMatch);
+    if (find) applyFind();
+    if (items.length > o.shown) {
+      var more = fid(el('button', 'sl-link-btn ' + o.moreCls,
+        all ? 'Show fewer' : 'Show all ' + items.length + ' ' + o.plural), o.moreFid);
+      more.type = 'button';
+      more.setAttribute('aria-expanded', all ? 'true' : 'false');
+      more.addEventListener('click', function () {
+        savePref(o.prefKey, all ? 'off' : 'on');
+        if (all) state.finds[o.key] = '';
+        render();
+      });
+      box.appendChild(more);
+    }
+    return box;
+  }
+
+  function buildSidebar(opts) {
+    opts = opts || {};
     var side = el('div', 'sl-sidebar');
     var c = counts();
 
@@ -1115,18 +1421,18 @@ require([
     if (filtersActive()) {
       var clear = fid(el('button', 'sl-side-clear', 'Clear all'), 'clear-all');
       clear.type = 'button';
-      clear.title = 'Clear the search, category and tag';
+      clear.title = 'Clear the search and every filter';
       clear.addEventListener('click', clearFilters);
       head.appendChild(clear);
     }
     side.appendChild(head);
 
     side.appendChild(el('p', 'sl-side-heading', 'Library'));
-    ['All', STARRED, MINE].forEach(function (cat) { side.appendChild(sideButton(cat, c[cat] || 0)); });
+    ['All', STARRED, MINE].forEach(function (sc) { side.appendChild(sideButton(sc, c[sc] || 0, true)); });
 
     var heading = el('div', 'sl-side-heading-row');
     heading.appendChild(el('p', 'sl-side-heading', 'Categories'));
-    if (state.canManageCats) {
+    if (state.canManageCats && !opts.drawer) {
       var manage = fid(el('button', 'sl-side-manage', 'Manage'), 'manage');
       manage.type = 'button';
       manage.title = 'Add, rename, recolor, reorder or delete categories';
@@ -1134,86 +1440,73 @@ require([
       heading.appendChild(manage);
     }
     side.appendChild(heading);
-    categoryNames().forEach(function (cat) { side.appendChild(sideButton(cat, c[cat] || 0)); });
+    categoryNames().forEach(function (cat) { side.appendChild(sideButton(cat, c[cat] || 0, false)); });
 
-    // Tags: those left by the search and category, most used first. The
-    // active tag is always listed, even when nothing else carries it.
-    var facets = tagFacets();
-    var activeKey = state.filterTag.toLowerCase();
-    if (activeKey && !facets.some(function (f) { return f.tag.toLowerCase() === activeKey; })) {
-      facets.unshift({ tag: state.filterTag, count: 0 });
-    }
-    var tagBox = el('div', 'sl-side-tags');
-    var tagHead = el('div', 'sl-side-heading-row');
-    tagHead.appendChild(el('p', 'sl-side-heading', 'Tags'));
-    tagBox.appendChild(tagHead);
-    if (!facets.length) {
-      tagBox.appendChild(el('p', 'sl-side-none', state.queries.length ? 'No tags in these results.' : 'No tags yet.'));
-    } else {
-      var all = loadPref(TAGS_KEY, 'off') === 'on';
-      var shown = all ? facets : facets.slice(0, TAGS_SHOWN);
-      // keep the active tag visible when the list is cut short
-      if (!all && activeKey && !shown.some(function (f) { return f.tag.toLowerCase() === activeKey; })) {
-        shown = shown.concat(facets.filter(function (f) { return f.tag.toLowerCase() === activeKey; }));
-      }
-      var tagList = el('div', 'sl-side-tag-list');
-      var findInput = null;
-      if (all && facets.length > TAG_FIND_AT) {
-        findInput = fid(el('input', 'sl-input sl-tag-find'), 'tag-find');
-        findInput.type = 'text';
-        findInput.placeholder = 'Find a tag';
-        findInput.setAttribute('aria-label', 'Find a tag');
-        findInput.value = state.tagFind || '';
-        tagBox.appendChild(findInput);
-      }
-      shown.forEach(function (pt) {
-        var on = pt.tag.toLowerCase() === activeKey;
-        var b = fid(el('button', 'sl-tag sl-tag-btn sl-side-tag' + (on ? ' active' : '')), 'ptag:' + pt.tag.toLowerCase());
-        b.type = 'button';
-        b.setAttribute('data-tag', pt.tag.toLowerCase());
-        b.appendChild(document.createTextNode(pt.tag));
-        b.appendChild(el('span', 'sl-side-tag-count', String(pt.count)));
-        b.title = on ? 'Stop filtering by this tag' : 'Show queries tagged ' + pt.tag;
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        b.setAttribute('aria-label', pt.tag + ', ' + pt.count + (pt.count === 1 ? ' query' : ' queries'));
-        b.addEventListener('click', function () { state.filterTag = on ? '' : pt.tag; render(); });
-        tagList.appendChild(b);
+    // Tags, with Any / All once more than one is chosen
+    var mode = null;
+    if (state.tags.length > 1) {
+      mode = el('div', 'sl-mode');
+      mode.setAttribute('role', 'group');
+      mode.setAttribute('aria-label', 'Show queries with');
+      [['any', 'Any', 'Queries with any of the chosen tags'], ['all', 'All', 'Queries with all of the chosen tags']].forEach(function (m) {
+        var mb = fid(el('button', 'sl-mode-btn' + (state.tagMode === m[0] ? ' active' : ''), m[1]), 'tagmode:' + m[0]);
+        mb.type = 'button';
+        mb.title = m[2];
+        mb.setAttribute('aria-label', m[2]);
+        mb.setAttribute('aria-pressed', state.tagMode === m[0] ? 'true' : 'false');
+        mb.addEventListener('click', function () { state.tagMode = m[0]; render(); });
+        mode.appendChild(mb);
       });
-      var noMatch = el('p', 'sl-side-none', 'No tags match.');
-      noMatch.hidden = true;
-      // Narrowing the list happens in place, so typing is never interrupted
-      var applyFind = function () {
-        var needle = (state.tagFind || '').trim().toLowerCase(), any = false;
-        Array.prototype.forEach.call(tagList.children, function (t) {
-          var hit = !needle || t.getAttribute('data-tag').indexOf(needle) !== -1;
-          t.hidden = !hit;
-          if (hit) any = true;
-        });
-        noMatch.hidden = any;
-      };
-      if (findInput) {
-        findInput.addEventListener('input', function () { state.tagFind = this.value; applyFind(); });
-        findInput.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && this.value) { e.preventDefault(); e.stopPropagation(); this.value = ''; state.tagFind = ''; applyFind(); }
-        });
-      }
-      tagBox.appendChild(tagList);
-      tagBox.appendChild(noMatch);
-      if (findInput) applyFind();
-      if (facets.length > TAGS_SHOWN) {
-        var more = fid(el('button', 'sl-link-btn sl-side-more',
-          all ? 'Show fewer tags' : 'Show all ' + facets.length + ' tags'), 'tags-more');
-        more.type = 'button';
-        more.setAttribute('aria-expanded', all ? 'true' : 'false');
-        more.addEventListener('click', function () {
-          savePref(TAGS_KEY, all ? 'off' : 'on');
-          if (all) state.tagFind = '';
-          render();
-        });
-        tagBox.appendChild(more);
-      }
     }
-    side.appendChild(tagBox);
+    side.appendChild(chipSection({
+      key: 'tags', cls: 'sl-side-tags', title: 'Tags', headExtra: mode,
+      items: tagFacets(), selected: state.tags.map(function (t) { return t.toLowerCase(); }),
+      onToggle: function (v) { toggleIn(state.tags, v); },
+      empty: state.queries.length ? 'No tags in these results.' : 'No tags yet.',
+      shown: TAGS_SHOWN, prefKey: TAGS_KEY, noun: 'a tag', plural: 'tags',
+      chipCls: 'sl-side-tag', chipFid: 'ptag:', dataAttr: 'data-tag',
+      findCls: 'sl-tag-find', findFid: 'tag-find', moreCls: 'sl-side-more', moreFid: 'tags-more'
+    }));
+
+    // When: added, edited or used recently
+    var when = el('div', 'sl-side-section sl-side-when');
+    var whenHead = el('div', 'sl-side-heading-row');
+    whenHead.appendChild(el('p', 'sl-side-heading', 'When'));
+    when.appendChild(whenHead);
+    var pool = state.queries.filter(function (q) { return matches(q, 'time'); });
+    var timeSel = fid(el('select', 'sl-select sl-time-select'), 'time');
+    timeSel.setAttribute('aria-label', 'When');
+    [['', 'Any time']].concat(Object.keys(TIMES).map(function (k) { return [k, TIMES[k]]; })).forEach(function (t) {
+      var n = t[0] ? pool.filter(function (q) { return inTime(q, t[0]); }).length : pool.length;
+      var o = el('option', null, t[1] + ' (' + n + ')');
+      o.value = t[0];
+      if (state.time === t[0]) o.selected = true;
+      timeSel.appendChild(o);
+    });
+    timeSel.addEventListener('change', function () { state.time = this.value; render(); });
+    when.appendChild(timeSel);
+    side.appendChild(when);
+
+    // Values read from the SPL, and who added each query
+    FACETS.forEach(function (k) {
+      var items = facetCounts(k);
+      var selected = state.facets[k];
+      // A section appears once some query has a value for it; Added by, once
+      // more than one person has added queries
+      var distinct = {};
+      state.queries.forEach(function (q) { facetValues(q, k).forEach(function (v) { distinct[v] = 1; }); });
+      if (!selected.length && Object.keys(distinct).length < (k === 'author' ? 2 : 1)) return;
+      side.appendChild(chipSection({
+        key: k, cls: 'sl-side-' + k, title: FACET_TITLES[k],
+        items: items, selected: selected,
+        onToggle: function (v) { toggleIn(state.facets[k], v); },
+        empty: 'None in these results.', shown: FACET_SHOWN, prefKey: 'spl_library_all_' + k,
+        noun: k === 'cmd' ? 'a command' : k === 'author' ? 'a person' : 'a ' + k,
+        plural: FACET_TITLES[k].toLowerCase(), prefix: k === 'cmd' ? '| ' : '',
+        chipCls: 'sl-side-chip', chipFid: 'fv:' + k + ':', dataAttr: 'data-value',
+        findCls: '', findFid: 'find:' + k, moreCls: 'sl-side-morefacet', moreFid: 'more:' + k
+      }));
+    });
 
     side.appendChild(el('hr', 'sl-side-divider'));
     var meta = el('p', 'sl-side-meta');
@@ -1223,6 +1516,109 @@ require([
     side.appendChild(meta);
     return side;
   }
+
+  // Every active filter as {id, label, remove}, one per value
+  function activeChips() {
+    var out = [];
+    if (state.search) out.push({ id: 'search', label: '“' + state.search + '”', remove: function () {
+      state.search = ''; if (state.sort === 'best') state.sort = 'newest';
+    } });
+    if (state.scope !== 'All') out.push({ id: 'scope', label: viewLabel(state.scope), remove: function () { state.scope = 'All'; } });
+    state.cats.forEach(function (cn) {
+      out.push({ id: 'cat:' + cn, label: cn, dot: catStyle(cn).accent, remove: function () { toggleIn(state.cats, cn); } });
+    });
+    state.tags.forEach(function (t) {
+      out.push({ id: 'tag:' + t, label: '#' + t, cls: 'sl-tag-filter', remove: function () { toggleIn(state.tags, t); } });
+    });
+    FACETS.forEach(function (k) {
+      state.facets[k].forEach(function (v) {
+        var label = k === 'cmd' ? '| ' + v : k === 'author' ? 'by ' + v : k + '=' + v;
+        out.push({ id: k + ':' + v, label: label, remove: function () { toggleIn(state.facets[k], v); } });
+      });
+    });
+    if (state.time) out.push({ id: 'time', label: TIMES[state.time], remove: function () { state.time = ''; } });
+    return out;
+  }
+
+  // The same filters, one group per kind (what "matches(q, skip)" can leave out)
+  function activeChipGroups() {
+    var g = [];
+    var quote = function (list) { return '“' + list.join(', ') + '”'; };
+    if (state.search) g.push({ skip: 'search', label: 'the search ' + quote([state.search]), remove: function () {
+      state.search = ''; if (state.sort === 'best') state.sort = 'newest';
+    } });
+    if (state.scope !== 'All') g.push({ skip: 'scope', label: quote([viewLabel(state.scope)]), remove: function () { state.scope = 'All'; } });
+    if (state.cats.length) g.push({ skip: 'cats', label: quote(state.cats), remove: function () { state.cats = []; } });
+    if (state.tags.length) g.push({ skip: 'tags', label: quote(state.tags.map(function (t) { return '#' + t; })), remove: function () { state.tags = []; } });
+    FACETS.forEach(function (k) {
+      if (state.facets[k].length) g.push({ skip: k, label: quote(state.facets[k]), remove: function () { state.facets[k] = []; } });
+    });
+    if (state.time) g.push({ skip: 'time', label: quote([TIMES[state.time].toLowerCase()]), remove: function () { state.time = ''; } });
+    return g;
+  }
+
+  /* ── Filters panel for narrow screens ─────────────────────── */
+  function activeFilterCount() {
+    var n = (state.scope !== 'All' ? 1 : 0) + state.cats.length + state.tags.length + (state.time ? 1 : 0);
+    FACETS.forEach(function (k) { n += state.facets[k].length; });
+    return n;
+  }
+
+  function openDrawer() {
+    state.drawer = true;
+    render();
+    var x = $root[0].querySelector('.sl-drawer-close');
+    if (x) x.focus();
+  }
+
+  function closeDrawer() {
+    state.drawer = false;
+    render();
+    var b = $root[0].querySelector('.sl-filters-btn');
+    if (b && b.offsetParent !== null) b.focus(); else focusSearch(true);
+  }
+
+  function renderDrawer() {
+    var overlay = el('div', 'sl-drawer-overlay');
+    overlay.addEventListener('mousedown', function (e) { if (e.target === overlay) closeDrawer(); });
+    var panel = el('div', 'sl-drawer');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', 'Filters');
+    var side = buildSidebar({ drawer: true });
+    var close = fid(el('button', 'sl-drawer-close', '×'), 'drawer-close');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close filters');
+    close.addEventListener('click', closeDrawer);
+    side.querySelector('.sl-side-head').appendChild(close);
+    panel.appendChild(side);
+    var foot = el('div', 'sl-drawer-foot');
+    var n = filtered().length;
+    var done = fid(el('button', 'sl-btn-primary sl-drawer-done', 'Show ' + n + (n === 1 ? ' query' : ' queries')), 'drawer-done');
+    done.type = 'button';
+    done.addEventListener('click', closeDrawer);
+    foot.appendChild(done);
+    panel.appendChild(foot);
+    overlay.appendChild(panel);
+    return overlay;
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (!state.drawer || state.modal) return;
+    var panel = $root[0].querySelector('.sl-drawer');
+    if (!panel) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDrawer();
+    } else if (e.key === 'Tab') {
+      var f = focusables(panel);
+      if (!f.length) return;
+      var first = f[0], last = f[f.length - 1], inside = panel.contains(document.activeElement);
+      if (!inside) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  });
 
   // Placeholder layout shown while the library loads, shaped like the real one
   function skeleton() {
@@ -1279,15 +1675,16 @@ require([
   function viewLabel(cat) { return VIEW_LABELS[cat] || cat; }
 
   function pageTitle() {
-    if (state.filterCat === STARRED) return 'Starred';
-    return viewLabel(state.filterCat);
+    var cats = state.cats.join(', ');
+    if (state.scope === 'All') return cats || 'All queries';
+    return cats ? viewLabel(state.scope) + ' \u00b7 ' + cats : viewLabel(state.scope);
   }
 
   function renderMain(main) {
     writeHash();
     main.classList.toggle('compact', state.view === 'compact');
     var title = el('h1', 'sl-page-title');
-    var tc = findCategory(state.filterCat) ? catStyle(state.filterCat) : null;
+    var tc = state.cats.length === 1 ? catStyle(state.cats[0]) : null;
     if (tc) {
       var tdot = el('span', 'sl-page-dot');
       tdot.style.background = tc.accent;
@@ -1319,23 +1716,44 @@ require([
 
     var rows = filtered();
     var toolbar = el('div', 'sl-toolbar');
-    var filteredView = state.search || state.filterCat !== 'All' || state.filterTag;
+    var filteredView = filtersActive();
     var noun = filteredView ? (rows.length === 1 ? 'result' : 'results')
                             : (rows.length === 1 ? 'query' : 'queries');
     var left = el('div', 'sl-toolbar-left');
-    left.appendChild(el('p', 'sl-results-info',
-      rows.length + ' ' + noun +
-      (state.filterCat === MINE ? ' added by you' : state.filterCat !== 'All' ? ' in ' + state.filterCat : '') +
-      (state.search ? ' matching "' + state.search + '"' : '')));
-    if (state.filterTag) {
-      var chip = fid(el('button', 'sl-tag-filter'), 'tagchip');
+    // narrow screens: the full filter list opens in a panel
+    var nActive = activeFilterCount();
+    var filtersBtn = fid(el('button', 'sl-filters-btn'), 'filters-btn');
+    filtersBtn.type = 'button';
+    filtersBtn.appendChild(icon(null, 'filter'));
+    filtersBtn.appendChild(document.createTextNode('Filters'));
+    if (nActive) filtersBtn.appendChild(el('span', 'sl-filters-n', String(nActive)));
+    filtersBtn.setAttribute('aria-label', 'Filters' + (nActive ? ', ' + nActive + ' active' : ''));
+    filtersBtn.setAttribute('aria-haspopup', 'dialog');
+    filtersBtn.addEventListener('click', openDrawer);
+    left.appendChild(filtersBtn);
+    left.appendChild(el('p', 'sl-results-info', rows.length + ' ' + noun));
+    // Every active filter as a chip that removes it
+    var chips = activeChips();
+    chips.forEach(function (ch) {
+      var chip = fid(el('button', 'sl-filter-chip' + (ch.cls ? ' ' + ch.cls : '')), 'chip:' + ch.id);
       chip.type = 'button';
-      chip.title = 'Stop filtering by this tag';
-      chip.appendChild(el('span', null, '#' + state.filterTag));
+      chip.title = 'Remove this filter';
+      if (ch.dot) {
+        var cd = el('span', 'sl-chip-dot');
+        cd.style.background = ch.dot;
+        chip.appendChild(cd);
+      }
+      chip.appendChild(el('span', null, ch.label));
       chip.appendChild(el('span', 'sl-tag-filter-x', '\u00d7'));
-      chip.setAttribute('aria-label', 'Remove tag filter ' + state.filterTag);
-      chip.addEventListener('click', function () { state.filterTag = ''; render(); });
+      chip.setAttribute('aria-label', 'Remove filter ' + ch.label);
+      chip.addEventListener('click', function () { ch.remove(); render(); });
       left.appendChild(chip);
+    });
+    if (chips.length > 1) {
+      var clearChips = fid(el('button', 'sl-link-btn sl-chips-clear', 'Clear all'), 'chips-clear');
+      clearChips.type = 'button';
+      clearChips.addEventListener('click', clearFilters);
+      left.appendChild(clearChips);
     }
     toolbar.appendChild(left);
     var right = el('div', 'sl-toolbar-right');
@@ -1375,9 +1793,10 @@ require([
     sortWrap.appendChild(document.createTextNode('Sort'));
     var sortSel = fid(el('select', 'sl-sort-select'), 'sort');
     Object.keys(SORTS).forEach(function (k) {
+      if (k === 'best' && !searchTerms().length) return;
       var o = el('option', null, SORTS[k]);
       o.value = k;
-      if (state.sort === k) o.selected = true;
+      if (effectiveSort() === k) o.selected = true;
       sortSel.appendChild(o);
     });
     sortSel.addEventListener('change', function () { state.sort = this.value; renderMainOnly(); });
@@ -1388,25 +1807,41 @@ require([
 
     if (rows.length === 0 && !state.error) {
       var empty = el('div', 'sl-empty');
-      empty.appendChild(el('div', 'sl-empty-icon', state.filterCat === STARRED && !state.search ? '\u2606' : '\u25fb'));
-      if (state.filterCat === STARRED && !state.search) {
+      var onlyScope = state.scope !== 'All' && activeFilterCount() === 1 && !state.search;
+      empty.appendChild(el('div', 'sl-empty-icon', onlyScope && state.scope === STARRED ? '\u2606' : '\u25fb'));
+      if (onlyScope && state.scope === STARRED) {
         empty.appendChild(el('p', null, 'No starred queries yet.'));
         empty.appendChild(el('p', 'sl-empty-hint', 'Use the star on any query to keep it here.'));
         main.appendChild(empty);
         return;
       }
-      empty.appendChild(el('p', null, state.filterCat === MINE && !state.search && !state.filterTag
+      empty.appendChild(el('p', null, onlyScope && state.scope === MINE
         ? 'You haven\u2019t added any queries yet.' : 'No queries match.'));
+      // Which single filter, if dropped, would bring results back
+      var tips = activeChipGroups().map(function (g) {
+        return { g: g, n: state.queries.filter(function (q) { return matches(q, g.skip); }).length };
+      }).filter(function (t) { return t.n > 0; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 3);
+      if (tips.length) {
+        var tipList = el('ul', 'sl-empty-tips');
+        tips.forEach(function (t) {
+          var li = el('li');
+          var tb = fid(el('button', 'sl-link-btn sl-empty-tip',
+            'Without ' + t.g.label + ': ' + t.n + (t.n === 1 ? ' query' : ' queries')), 'tip:' + t.g.skip);
+          tb.type = 'button';
+          tb.addEventListener('click', function () { t.g.remove(); render(); });
+          li.appendChild(tb);
+          tipList.appendChild(li);
+        });
+        empty.appendChild(tipList);
+      }
       var emptyActions = el('div', 'sl-empty-actions');
       if (filteredView) {
+        var onlyNav = !state.search && !state.tags.length && !state.time &&
+          !FACETS.some(function (k) { return state.facets[k].length; });
         var clear = fid(el('button', 'sl-link-btn sl-empty-clear',
-          state.search || state.filterTag ? 'Clear search and filters' : 'Show all queries'), 'empty-clear');
+          onlyNav ? 'Show all queries' : 'Clear search and filters'), 'empty-clear');
         clear.type = 'button';
-        clear.addEventListener('click', function () {
-          state.search = ''; state.filterCat = 'All'; state.filterTag = '';
-          render();
-          focusSearch();
-        });
+        clear.addEventListener('click', clearFilters);
         emptyActions.appendChild(clear);
       }
       var addLink = fid(el('button', 'sl-link-btn sl-empty-add', 'Add a new query'), 'empty-add');
@@ -1451,7 +1886,7 @@ require([
     var toggleBtn = fid(el('button', 'sl-card-toggle'), 'toggle:' + q._key);
     toggleBtn.type = 'button';
     toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    toggleBtn.appendChild(highlighted('span', 'sl-card-title', q.title || '(untitled)', state.search));
+    toggleBtn.appendChild(highlighted('span', 'sl-card-title', q.title || '(untitled)', needles('title')));
     toggleBtn.addEventListener('click', function (e) { e.stopPropagation(); toggle(e.detail === 0); });
     titleRow.appendChild(toggleBtn);
     var badge = el('span', 'sl-badge');
@@ -1465,28 +1900,28 @@ require([
     var uses = state.usage[q._key] || 0;
     titleRow.appendChild(el('span', 'sl-uses', uses ? usesText(uses) : ''));
     content.appendChild(titleRow);
-    if (q.description) content.appendChild(highlighted('p', 'sl-card-desc', q.description, state.search));
+    if (q.description) content.appendChild(highlighted('p', 'sl-card-desc', q.description, needles('description')));
 
     var tags = tagsOf(q);
     var tw = null;
     if (tags.length) {
       tw = el('div', 'sl-tags sl-card-tags');
       tags.forEach(function (t) {
-        var activeTag = t.toLowerCase() === state.filterTag.toLowerCase();
-        var tb = highlighted('button', 'sl-tag sl-tag-btn' + (activeTag ? ' active' : ''), t, state.search);
+        var activeTag = state.tags.indexOf(t.toLowerCase()) !== -1;
+        var tb = highlighted('button', 'sl-tag sl-tag-btn' + (activeTag ? ' active' : ''), t, needles('tag'));
         tb.setAttribute('data-fid', 'ctag:' + q._key + ':' + t.toLowerCase());
         tb.type = 'button';
         tb.title = activeTag ? 'Stop filtering by this tag' : 'Show queries tagged ' + t;
         tb.setAttribute('aria-pressed', activeTag ? 'true' : 'false');
         tb.addEventListener('click', function (e) {
           e.stopPropagation();
-          state.filterTag = activeTag ? '' : t;
+          toggleIn(state.tags, t.toLowerCase());
           render();
         });
         tw.appendChild(tb);
       });
     }
-    if (!open && q.spl) content.appendChild(splBlock('div', 'sl-card-preview', previewLine(q.spl, state.search), state.search));
+    if (!open && q.spl) content.appendChild(splBlock('div', 'sl-card-preview', previewLine(q.spl, needles('spl')), needles('spl')));
     hdr.appendChild(content);
 
     var fav = isFavorite(q._key);
@@ -1506,7 +1941,7 @@ require([
 
     if (open) {
       var exp = el('div', 'sl-card-expanded');
-      exp.appendChild(splBlock('pre', 'sl-spl' + (state.wrap ? ' wrap' : ''), q.spl, state.search));
+      exp.appendChild(splBlock('pre', 'sl-spl' + (state.wrap ? ' wrap' : ''), q.spl, needles('spl')));
 
       var footer = el('div', 'sl-card-footer');
       var meta = el('span', 'sl-meta-text', 'Added ' + (q.created_at || '?') + ' by ' + (q.author || '?'));
@@ -1590,7 +2025,7 @@ require([
       };
     } else {
       state.modal = 'new';
-      var cat = findCategory(state.filterCat) ? state.filterCat : categoryNames()[0];
+      var cat = state.cats.length === 1 && findCategory(state.cats[0]) ? state.cats[0] : categoryNames()[0];
       state.form = { title: '', description: '', spl: '', category: cat, tags: [] };
     }
     state.formSnapshot = formSignature(state.form);
@@ -1912,7 +2347,7 @@ require([
         q.updated_at = today();
         q.updated_by = currentUser();
       });
-      if (moves.hasOwnProperty(state.filterCat)) state.filterCat = moves[state.filterCat];
+      state.cats = uniqLower(state.cats.map(function (cn) { return moves.hasOwnProperty(cn) ? moves[cn] : cn; }));
       normalizeFilters();
       closeModal();
       showToast('Categories updated');
