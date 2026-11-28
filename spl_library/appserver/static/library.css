@@ -120,7 +120,7 @@
   --sl-tk-num: #be123c;
   --sl-tk-cm: #5b6a7e;
   --sl-hit-bg: #fde68a;
-  --sl-star: #b45309;
+  --sl-star: #a3480a;
   --sl-toast-action: #93c5fd;
 
   --sl-primary-bg: #dbe7fb;
@@ -463,7 +463,7 @@
   font: inherit; font-size: 13px; color: var(--sl-text-primary);
 }
 .sl-menu-item:hover, .sl-menu-item:focus { background: var(--sl-bg-cat-hover); outline: none; }
-.sl-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--sl-border-focus); }
+#spl-library-root .sl-menu-item:focus-visible { outline: 2px solid var(--sl-border-focus); outline-offset: -2px; }
 .sl-menu-delete { color: var(--sl-danger-text); }
 
 /* Live SPL preview in the query form */
