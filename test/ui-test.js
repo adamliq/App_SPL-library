@@ -290,16 +290,30 @@ function check(ok, what) {
   await page.keyboard.press('Escape');
   await page.click('.sl-btn-discard');
 
-  // Splunk's app menu: Starred and Add query links, and the app's own icon
-  const navStarred = page.locator('a[href="library#cat=Starred"]');
-  const navAdd = page.locator('a[href="library#new"]');
-  check(await navStarred.count() > 0 && await navAdd.count() > 0, "Splunk's app menu has Starred and Add query");
-  await navStarred.first().click();
+  // The app's menu is in its own top bar; Splunk's app bar (the left rail) is hidden here
+  // (Splunk still renders the rail's links, but hidden)
+  check(!(await page.locator('a[href="library#cat=Starred"]').first().isVisible()) &&
+    await page.evaluate(() => document.getElementById('spl-library-root').getBoundingClientRect().left) === 0,
+    "Splunk's left app rail is hidden and the app starts at the left edge");
+  const menu = () => page.locator('.sl-topnav-link').allTextContents();
+  check((await menu()).join('|') === 'Query Library|Starred|Search', 'the top menu lists Query Library, Starred and Search');
+  check(await page.getAttribute('.sl-topnav-link[aria-current="page"]', 'data-fid') === 'nav:library',
+    'Query Library is marked as the current page');
+  await page.focus('.sl-topnav-link[data-fid="nav:starred"]');
+  await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
-  check(await page.getAttribute('.sl-cat-starred', 'aria-pressed') === 'true', 'the Starred menu link opens the Starred filter');
-  await navAdd.first().click();
+  check(await page.getAttribute('.sl-cat-starred', 'aria-pressed') === 'true' &&
+    await page.getAttribute('.sl-topnav-link[data-fid="nav:starred"]', 'aria-current') === 'page',
+    'the Starred menu item opens the Starred filter and is marked current');
+  check(await focusedFid() === 'nav:starred', 'keyboard focus stays on the menu item');
+  await page.click('.sl-topnav-link[data-fid="nav:library"]');
+  await page.waitForTimeout(400);
+  check(await page.getAttribute('.sl-cat-btn >> nth=0', 'aria-pressed') === 'true', 'Query Library goes back to all queries');
+  check(await page.getAttribute('.sl-topnav-link[data-fid="nav:search"]', 'href') === 'search', "Search goes to the app's Search page");
+  // Links into the page (as used from the app's other pages) still work
+  await page.evaluate(() => { location.hash = 'new'; });
   check(await page.locator('.sl-modal').waitFor({ timeout: 5000 }).then(() => true, () => false),
-    'the Add query menu link opens the add form');
+    'a #new link opens the add form');
   await page.keyboard.press('Escape');
   await page.locator('.sl-cat-btn').first().click();
   const servedIcon = await page.evaluate(async () => {

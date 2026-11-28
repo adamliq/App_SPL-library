@@ -60,7 +60,10 @@ private_classic check sets (0 failures; every build is checked):
   outlines those fields and announces the error to screen readers
 - Deleting a query shows an Undo notification that restores it completely,
   including its use count and star; saves are confirmed the same way
-- Splunk's app menu links straight to Starred and to the add-query form
+- The app's menu (Query Library, Starred, Search) is in its own top bar; on
+  the library page Splunk's left app rail is hidden so the app uses the full
+  width (Splunk's header and app switcher stay). On the app's other pages,
+  Splunk's menu still links to Starred and to the add-query form
 - Auto-seeds example queries on first load (into an empty collection only)
 - Records who added each query and when, and who last edited it ("Edited
   today by …" on the card)

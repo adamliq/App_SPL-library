@@ -183,6 +183,18 @@ body:has(#spl-library-root[data-theme="light"]),
   font-weight: 700; font-size: 17px; color: var(--sl-text-primary);
   letter-spacing: -0.02em;
 }
+/* The app's menu, in place of Splunk's app bar */
+.sl-topnav { display: flex; align-self: stretch; gap: 2px; margin-left: -12px; flex-shrink: 0; }
+.sl-topnav-link {
+  display: flex; align-items: center; padding: 0 12px; white-space: nowrap;
+  font-size: 14px; font-weight: 600; color: var(--sl-text-secondary); text-decoration: none;
+  border-top: 3px solid transparent; border-bottom: 3px solid transparent;
+  transition: color .15s, border-color .15s;
+}
+#spl-library-root .sl-topnav-link:hover { color: var(--sl-text-primary); text-decoration: none; }
+/* the current page is marked by a bar, not only by colour */
+#spl-library-root .sl-topnav-link.active { color: var(--sl-primary-text); border-bottom-color: currentColor; }
+#spl-library-root .sl-topnav-link:focus-visible { outline-offset: -4px; }
 .sl-spacer { flex: 1; order: 1; }
 .sl-topbar .sl-btn-theme, .sl-topbar .sl-btn-primary { order: 2; }
 .sl-search-wrap { position: relative; flex: 0 1 560px; min-width: 0; }
@@ -685,7 +697,9 @@ body:has(#spl-library-root[data-theme="light"]),
 /* Narrow panels: categories become a horizontal chip strip above the list.
    Container queries track the panel's real width, not the viewport's. */
 @container sl (max-width: 760px) {
-  .sl-topbar { padding: 0 16px; gap: 10px; }
+  /* the menu moves to its own row under the logo and search */
+  .sl-topbar { padding: 10px 16px 0; gap: 10px; height: auto; flex-wrap: wrap; row-gap: 4px; }
+  .sl-topnav { order: 3; width: 100%; height: 40px; margin: 0 -12px; overflow-x: auto; scrollbar-width: none; }
   .sl-logo { width: auto; }
   .sl-spacer { display: none; }
   .sl-search-wrap { flex: 1; width: auto; }
