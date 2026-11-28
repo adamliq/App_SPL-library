@@ -1084,7 +1084,11 @@ require([
       (state.queries.length === 1 ? 'query' : 'queries') +
       '<br><small>Stored in KV Store \u2014 shared across this Splunk instance.</small>';
     side.appendChild(meta);
-    layout.appendChild(side);
+    // The column runs the full height of the page; the list inside it sticks
+    var sideCol = el('nav', 'sl-side-col');
+    sideCol.setAttribute('aria-label', 'Filters');
+    sideCol.appendChild(side);
+    layout.appendChild(sideCol);
     watchStrip(side);
 
     /* Main */
@@ -1105,8 +1109,11 @@ require([
     layout.setAttribute('aria-label', 'Loading queries');
     var side = el('div', 'sl-sidebar');
     for (var i = 0; i < 8; i++) side.appendChild(el('div', 'sl-sk sl-sk-line'));
-    layout.appendChild(side);
+    var sideCol = el('div', 'sl-side-col');
+    sideCol.appendChild(side);
+    layout.appendChild(sideCol);
     var main = el('div', 'sl-main');
+    main.appendChild(el('div', 'sl-sk sl-sk-heading'));
     if (state.retrying) {
       main.appendChild(el('div', 'sl-notice sl-retry-notice',
         'Waiting for Splunk\u2019s KV Store to start\u2026 retrying (attempt ' +
@@ -1131,9 +1138,25 @@ require([
     });
   }
 
+  function pageTitle() {
+    if (state.filterCat === STARRED) return 'Starred';
+    if (state.filterCat === MINE) return 'My queries';
+    if (state.filterCat === 'All') return 'All queries';
+    return state.filterCat;
+  }
+
   function renderMain(main) {
     writeHash();
     main.classList.toggle('compact', state.view === 'compact');
+    var title = el('h1', 'sl-page-title');
+    var tc = findCategory(state.filterCat) ? catStyle(state.filterCat) : null;
+    if (tc) {
+      var tdot = el('span', 'sl-page-dot');
+      tdot.style.background = tc.accent;
+      title.appendChild(tdot);
+    }
+    title.appendChild(document.createTextNode(pageTitle()));
+    main.appendChild(title);
     if (state.error) {
       var banner = el('div', 'sl-error-banner');
       banner.appendChild(el('span', null, state.error));
@@ -1885,7 +1908,15 @@ require([
     if (state.modal && formDirty()) { e.preventDefault(); e.returnValue = ''; }
   });
 
+  // The app fills the window below Splunk's own header, whatever its height
+  function measurePage() {
+    var top = $root[0].getBoundingClientRect().top + window.pageYOffset;
+    $root[0].style.setProperty('--sl-page-top', Math.max(0, Math.round(top)) + 'px');
+  }
+  window.addEventListener('resize', measurePage);
+
   readHash();
   render();
+  measurePage();
   loadAll();
 });

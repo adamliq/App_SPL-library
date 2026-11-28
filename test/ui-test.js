@@ -69,6 +69,33 @@ function check(ok, what) {
   const total = await cards().count();
 
   check(!(await page.isVisible('.dashboard-header')), "Splunk's duplicate dashboard title is hidden");
+
+  // Full page: the app fills Splunk's content area, with no gutters, to the bottom of the window
+  const fill = await page.evaluate(() => {
+    const r = document.getElementById('spl-library-root').getBoundingClientRect();
+    const area = document.querySelector('.dashboard-body').getBoundingClientRect();
+    return { left: r.left - area.left, right: area.right - r.right, top: r.top - area.top,
+             minFill: Math.round(r.bottom + scrollY) >= innerHeight };
+  });
+  check(fill.left === 0 && fill.right === 0 && fill.top === 0, `the app fills Splunk's content area edge to edge (${JSON.stringify(fill)})`);
+  check(fill.minFill, 'the app reaches the bottom of the window');
+  check(await page.textContent('.sl-page-title') === 'All queries', 'the page heading names the current view');
+  await page.locator('.sl-cat-btn', { hasText: 'Security' }).click();
+  check(await page.textContent('.sl-page-title') === 'Security' && await page.isVisible('.sl-page-title .sl-page-dot'),
+    'choosing a category changes the heading, with its colour');
+  await page.locator('.sl-cat-btn').first().click();
+  const bar = await page.evaluate(() => {
+    const c = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.top + r.height / 2; };
+    return Math.abs(c('.sl-search-input') - c('.sl-topbar'));
+  });
+  check(bar <= 1, `the search box is centred in the top bar (off by ${bar}px)`);
+  await page.fill('.sl-search-input', 'zzzz-nothing');
+  await page.waitForTimeout(200);
+  check(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1 &&
+    Math.round(document.querySelector('.sl-side-col').getBoundingClientRect().bottom) >= innerHeight - 1),
+    'a short page fills the window exactly, with the sidebar column to the bottom');
+  await page.fill('.sl-search-input', '');
+  await page.waitForTimeout(200);
   await snap('dark');
 
   await page.mouse.click(5, 5);

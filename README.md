@@ -66,7 +66,8 @@ http://localhost:8000/en-US/_bump and click **Bump version**, then refresh
 throwaway default for local use; set `SPLUNK_PASSWORD` to change it, for both
 the container and the test.
 
-`npm test` logs in, then checks search and its keyboard shortcuts, card
+`npm test` logs in, then checks the full-page layout (no gutters, filling the
+window, the view heading), search and its keyboard shortcuts, card
 expand/collapse (by keyboard on the title and by mouse on the header), visible
 focus rings, keyboard focus staying put when filters, views, sort and theme
 change, form placeholders and required-field errors, saving once on a double
