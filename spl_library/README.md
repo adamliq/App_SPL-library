@@ -44,6 +44,12 @@ private_classic check sets (0 failures; every build is checked):
 - Accessible colours: text, form fields and focus rings meet WCAG 2.2 AA
   contrast in both themes, every control shows a visible focus ring, and the
   selected filter is marked by a bar as well as colour
+- Keyboard focus stays on the control you used when filters, views, sort or
+  theme change; after a delete it moves to Undo, which stays until you move on
+  (Esc dismisses it)
+- Save buttons show "Saving…" and ignore repeat clicks, so a double-click or a
+  slow network never stores a query or category twice
+- When nothing matches, "Clear search and filters" brings everything back
 - Copy SPL to clipboard with one click
 - "Open in Search" — runs the saved query directly in the Search app
 - Add / edit / delete queries via a modal form with tag management; Cancel

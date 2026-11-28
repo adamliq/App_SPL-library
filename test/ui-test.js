@@ -34,6 +34,18 @@ function check(ok, what) {
   const cards = () => page.locator('#spl-library-root .sl-card');
   const active = sel => page.evaluate(s => !!document.activeElement.closest(s), sel);
   const hash = () => decodeURIComponent(new URL(page.url()).hash);
+  // Records in a KV Store collection matching a field value
+  const kvFind = (coll, field, value) => page.evaluate(async ([coll, field, value]) => {
+    const q = encodeURIComponent(JSON.stringify({ [field]: value }));
+    const r = await fetch(`/en-US/splunkd/__raw/servicesNS/nobody/spl_library/storage/collections/data/${coll}?query=${q}&output_mode=json`);
+    return r.ok ? r.json() : [];
+  }, [coll, field, value]);
+  // Holds the app's KV Store writes for a moment, as a slow network would
+  const slowWrites = (re, ms) => page.route(re, async r => {
+    if (r.request().method() === 'POST') await new Promise(res => setTimeout(res, ms));
+    r.continue();
+  });
+  const focusedFid = () => page.evaluate(() => document.activeElement.getAttribute('data-fid'));
 
   await page.goto(`${BASE}/en-US/account/login`);
   await page.fill('#username', USER);
@@ -106,8 +118,68 @@ function check(ok, what) {
   await page.waitForTimeout(300);
   const dir = await page.evaluate(() => getComputedStyle(document.querySelector('.sl-sidebar')).flexDirection);
   check(dir === 'row', 'narrow panel turns categories into a chip row');
+  await page.waitForTimeout(200);
+  const strip = await page.evaluate(() => {
+    const side = document.querySelector('.sl-sidebar');
+    const items = [...side.children].filter(e => e.offsetParent);
+    const last = items.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left)[0];
+    return { fades: side.classList.contains('sl-scroll-more'), manageLast: !!last.querySelector('.sl-side-manage') };
+  });
+  check(strip.fades, 'the category strip fades at the edge while more chips are hidden');
+  check(strip.manageLast, 'Manage is the last chip in the strip');
   await page.locator('#spl-library-root').screenshot({ path: path.join(OUT, 'light-narrow.png') });
+  await page.evaluate(() => { const s = document.querySelector('.sl-sidebar'); s.scrollLeft = s.scrollWidth; });
+  await page.waitForTimeout(200);
+  check(!(await page.evaluate(() => document.querySelector('.sl-sidebar').classList.contains('sl-scroll-more'))),
+    'the fade goes once the strip is scrolled to the end');
   await page.evaluate(() => { document.getElementById('spl-library-root').style.width = ''; });
+
+  // Keyboard focus stays on a control after it re-renders the page
+  const keepsFocus = async (sel, key, what, fidWant) => {
+    await page.focus(sel);
+    const before = await focusedFid();
+    await page.keyboard.press(key);
+    await page.waitForTimeout(200);
+    check(await focusedFid() === (fidWant || before), `${what} keeps keyboard focus`);
+  };
+  await keepsFocus('.sl-cat-btn >> nth=3', 'Enter', 'choosing a category');
+  await keepsFocus('.sl-cat-btn >> nth=0', 'Enter', 'choosing All');
+  await keepsFocus('.sl-side-tag >> nth=0', 'Enter', 'choosing a popular tag');
+  await keepsFocus('.sl-card-tags .sl-tag-btn >> nth=0', 'Enter', 'choosing a tag on a card');
+  await keepsFocus('.sl-tag-filter', 'Enter', 'removing the tag filter chip (focus moves to search)', 'search');
+  await keepsFocus('.sl-view-btn >> nth=1', 'Enter', 'switching to compact view');
+  await keepsFocus('.sl-view-btn >> nth=0', 'Enter', 'switching back to card view');
+  await keepsFocus('.sl-sort-select', 'ArrowDown', 'changing the sort with the arrow keys');
+  await keepsFocus('.sl-sort-select', 'ArrowDown', 'a second arrow-key sort change');
+  check(await page.inputValue('.sl-sort-select') === 'used', 'arrow keys step through the sort options');
+  await page.selectOption('.sl-sort-select', 'newest');
+  await keepsFocus('.sl-btn-theme', 'Enter', 'the theme toggle');
+  await keepsFocus('.sl-btn-theme', 'Enter', 'the theme toggle (back)');
+
+  // Touch-sized star and an accessible name for Open in Search
+  const starBox = await page.locator('.sl-star').first().boundingBox();
+  check(starBox.width >= 28 && starBox.height >= 28, `the star is a 28px touch target (${starBox.width}x${starBox.height})`);
+  await cards().first().locator('.sl-card-toggle').click();
+  const openName = await page.locator('.sl-card.open .sl-btn-open').evaluate(a =>
+    [...a.childNodes].filter(n => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')).map(n => n.textContent).join('').trim());
+  check(openName === 'Open in Search (opens in new tab)', `Open in Search says it opens a new tab ("${openName}")`);
+  await cards().first().locator('.sl-card-toggle').click();
+
+  // Empty results offer real buttons, including one that clears the search
+  await page.fill('.sl-search-input', 'zzzz-no-such-query');
+  await page.waitForTimeout(200);
+  await page.focus('.sl-search-input');
+  let reachedEmpty = false;
+  for (let i = 0; i < 40 && !reachedEmpty; i++) {
+    await page.keyboard.press('Tab');
+    reachedEmpty = await active('.sl-empty-clear');
+  }
+  check(reachedEmpty, 'the empty state’s Clear button is reachable by Tab');
+  check(await page.locator('.sl-empty-add').evaluate(b => b.tagName === 'BUTTON'), 'Add a new query in the empty state is a button');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  check(await page.inputValue('.sl-search-input') === '' && (await cards().count()) === total && await active('.sl-search-input'),
+    'Clear search and filters shows everything and returns to the search box');
 
   // Clicking a tag filters to queries with that tag; the filter is in the URL
   await page.locator('.sl-tag-btn', { hasText: /^security$/ }).first().click();
@@ -238,6 +310,16 @@ function check(ok, what) {
   await page.mouse.click(5, 5);
   check(await page.isVisible('.sl-modal'), 'clicking outside does not close the form');
 
+  // Removing a tag in the form: named buttons, and focus stays in the tag list
+  for (const t of ['alpha', 'beta']) { await page.fill('.sl-tagrow .sl-input', t); await page.keyboard.press('Enter'); }
+  check(await page.getAttribute('.sl-modal .sl-tag-rm >> nth=0', 'aria-label') === 'Remove tag alpha', 'tag remove buttons are named');
+  await page.focus('.sl-modal .sl-tag-rm >> nth=0');
+  await page.keyboard.press('Enter');
+  check(await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Remove tag beta',
+    'removing a tag focuses the next one');
+  await page.keyboard.press('Enter');
+  check(await active('.sl-tagrow .sl-input'), 'removing the last tag returns to the tag field');
+
   // Placeholders use the app's own muted text colour, not Splunk's faint grey
   const ph = await page.evaluate(() => {
     const i = document.querySelector('.sl-modal .sl-input');
@@ -268,9 +350,30 @@ function check(ok, what) {
   await page.fill('.sl-modal .sl-textarea',
     `index=_internal sourcetype=splunkd ${token}\n| stats count by component\n| where count > 5`);
   await snap('light-modal');
+
+  // A failed save is announced, focuses Save, and keeps the draft
+  const queriesRe = /storage\/collections\/data\/spl_library_queries(\?|$)/;
+  await page.route(queriesRe, r => r.request().method() === 'POST' ? r.fulfill({ status: 503, body: '{}' }) : r.continue());
   await page.click('.sl-modal .sl-btn-primary');
+  await page.waitForTimeout(400);
+  check(await page.getAttribute('.sl-modal .sl-form-error', 'role') === 'alert', 'a failed save is announced as an alert');
+  check(await active('.sl-modal-actions .sl-btn-primary') && !(await page.isDisabled('.sl-modal .sl-btn-primary')),
+    'after a failed save, focus is on the Save button, ready to try again');
+  check(await page.inputValue('.sl-modal .sl-input >> nth=0') === title, 'a failed save keeps the draft');
+  await page.unroute(queriesRe);
+
+  // Clicking Save twice, then pressing Ctrl+Enter, on a slow network saves once
+  await slowWrites(queriesRe, 1200);
+  await page.dblclick('.sl-modal .sl-btn-primary');
+  check(await page.isDisabled('.sl-modal .sl-btn-primary') && (await page.textContent('.sl-modal .sl-btn-primary')) === 'Saving…',
+    'Save is disabled and says Saving… while it works');
+  await page.keyboard.press('Control+Enter');
   const card = cards().filter({ hasText: title });
   check(await card.waitFor({ timeout: 15000 }).then(() => true, () => false), 'saved query appears in the list');
+  await page.unroute(queriesRe);
+  await page.waitForTimeout(1500);
+  check((await kvFind('spl_library_queries', 'title', title)).length === 1 && (await card.count()) === 1,
+    'double-clicking Save stores the query once');
   check(await page.locator('.sl-toast', { hasText: 'Query added' }).isVisible(), 'a notification confirms the new query');
   const key = await card.getAttribute('data-key');
   const menuAction = async (c, item) => { await c.locator('.sl-more').click(); await page.click(`.sl-menu ${item}`); };
@@ -307,6 +410,11 @@ function check(ok, what) {
   await menuAction(card, '.sl-menu-link');
   const link = await page.evaluate(() => navigator.clipboard.readText());
   check(link.endsWith(`#open=${encodeURIComponent(key)}`), 'Copy link puts a link to the query on the clipboard');
+  await card.locator('.sl-more').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  check(await focusedFid() === `more:${key}`, 'Copy link from the keyboard returns focus to the More button');
   const tab = await ctx.newPage();
   await tab.goto(link);
   const linked = tab.locator(`.sl-card.open[data-key="${key}"]`);
@@ -430,10 +538,12 @@ function check(ok, what) {
   check(await starred() === starredBefore, 'Starred count is back to where it started');
   // Undo brings the query back with the same key, use count and star
   check(await page.locator('.sl-toast', { hasText: 'Deleted' }).isVisible(), 'deleting shows a notification with Undo');
+  check(await active('.sl-toast-action'), 'after deleting, focus is on Undo');
   await page.screenshot({ path: path.join(OUT, 'light-undo.png') });
   await page.click('.sl-toast-action');
   check(await card.waitFor({ timeout: 15000 }).then(() => true, () => false) &&
     await card.getAttribute('data-key') === key, 'Undo restores the query under the same key');
+  check(await focusedFid() === `toggle:${key}`, 'after Undo, focus is on the restored query');
   await page.waitForTimeout(1000);
   check((await kvGet('spl_library_queries', key)).status === 200, 'the restored query is saved');
   check(Number(((await kvGet('spl_library_usage', key)).body || {}).count) === 2, 'Undo restores its use count');
@@ -441,11 +551,26 @@ function check(ok, what) {
   check(!!(favBack.body && (favBack.body.keys || []).includes(key)), 'Undo restores its star');
   check(await page.locator('.sl-toast', { hasText: 'restored' }).isVisible(), 'a notification confirms the restore');
 
-  // Delete it again for good
+  // Delete it again for good, from the keyboard: Undo waits while it has focus,
+  // and Escape dismisses it, moving focus to the neighbouring query
   await expand();
-  await menuAction(card, '.sl-menu-delete');
+  const neighbour = await page.evaluate(k => {
+    const all = [...document.querySelectorAll('#sl-main .sl-card')].map(c => c.dataset.key);
+    const i = all.indexOf(k);
+    return all[i + 1] || all[i - 1];
+  }, key);
+  await card.locator('.sl-more').focus();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
   check(await card.waitFor({ state: 'detached', timeout: 15000 }).then(() => true, () => false),
     'the query can be deleted again');
+  await page.waitForTimeout(9000);
+  check(await page.isVisible('.sl-toast-action') && await active('.sl-toast-action'),
+    'Undo stays available past its 8 seconds while it has focus');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check(!(await page.isVisible('.sl-toast')) && await focusedFid() === `toggle:${neighbour}`,
+    'Escape dismisses Undo and focuses the neighbouring query');
   await page.waitForTimeout(1000);
   check(dialogs === 0, 'no browser confirm popups were used');
 
@@ -501,9 +626,15 @@ function check(ok, what) {
   await page.fill(`.sl-cat-row >> nth=${newRow} >> .sl-cat-name`, cat1);
   await page.selectOption(`.sl-cat-row >> nth=${newRow} >> .sl-cat-color`, 'pink');
   await page.screenshot({ path: path.join(OUT, 'light-categories.png') });
-  await saveCats();
+  const catsRe = /spl_library_categories\/batch_save/;
+  await slowWrites(catsRe, 1200);
+  await page.dblclick('.sl-cat-modal .sl-btn-primary');
+  check(await page.isDisabled('.sl-cat-modal .sl-btn-primary'), 'Save categories is disabled while it works');
+  await page.locator('.sl-cat-modal').waitFor({ state: 'detached', timeout: 15000 });
+  await page.unroute(catsRe);
   check(!(await page.isVisible('.sl-cat-modal')) && (await sidebarCats()).includes(cat1),
     'a new category appears in the sidebar');
+  check((await kvFind('spl_library_categories', 'name', cat1)).length === 1, 'double-clicking Save categories stores it once');
 
   // Put a temporary query in it
   const catQuery = `Category test ${t}`;

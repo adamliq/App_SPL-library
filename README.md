@@ -68,11 +68,15 @@ the container and the test.
 
 `npm test` logs in, then checks search and its keyboard shortcuts, card
 expand/collapse (by keyboard on the title and by mouse on the header), visible
-focus rings, form placeholders and required-field errors, the theme toggle, the narrow-panel layout, the add-query form,
+focus rings, keyboard focus staying put when filters, views, sort and theme
+change, form placeholders and required-field errors, saving once on a double
+click or a failed-then-retried save (by slowing or failing the app's requests),
+the theme toggle, the narrow-panel layout, the add-query form,
 SPL and search-match highlighting, tag filtering, line wrapping, the sticky
 top bar and sidebar, the compact view, the discard prompt, Escape and Tab in
-dialogs, Splunk's app menu links and icon, Undo after delete, the More menu,
-Duplicate, the form's SPL preview, edit history, Mine, popular tags, shareable links
+dialogs, Splunk's app menu links and icon, Undo after delete (and keyboard focus moving to it), the More menu,
+Duplicate, the form's SPL preview, edit history, Mine, popular tags, the empty
+state's Clear button, shareable links
 (including following a copied link in a new tab), stars, usage counts and
 sorting, loading placeholders and retries (by intercepting the app's requests),
 and category management, including that a temporary non-admin user cannot see

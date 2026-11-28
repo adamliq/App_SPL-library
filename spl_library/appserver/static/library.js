@@ -336,7 +336,7 @@ require([
       closeModal();
       showToast('Query added');
     }).fail(function (xhr) {
-      state.formError = saveError(xhr); render();
+      saveFailed(saveError(xhr));
     });
   }
 
@@ -354,8 +354,16 @@ require([
       closeModal();
       showToast('Query saved');
     }).fail(function (xhr) {
-      state.formError = saveError(xhr); render();
+      saveFailed(saveError(xhr));
     });
+  }
+
+  function saveFailed(message) {
+    state.saving = false;
+    state.formError = message;
+    state.formInvalid = {};
+    render();
+    focusModalField('.sl-modal-actions .sl-btn-primary');
   }
 
   // Deletes straight away and offers Undo, which writes the query back under the
@@ -365,6 +373,10 @@ require([
     if (!q) return;
     var snapshot = { query: $.extend({}, q), uses: state.usage[key] || 0,
                      starred: isFavorite(key), expanded: !!state.expanded[key] };
+    // Where focus goes once the Undo notification has gone: the next card, else the previous
+    var visible = filtered().map(function (x) { return x._key; });
+    var at = visible.indexOf(key);
+    var neighbour = visible[at + 1] || visible[at - 1] || null;
     kv('DELETE', '/' + encodeURIComponent(key)).done(function () {
       state.queries = state.queries.filter(function (q) { return q._key !== key; });
       delete state.expanded[key];
@@ -379,7 +391,13 @@ require([
         saveFavorites(prev);
       }
       render();
-      showToast('Deleted \u201c' + (q.title || 'untitled') + '\u201d', 'Undo', function () { restoreQuery(snapshot); });
+      showToast('Deleted \u201c' + (q.title || 'untitled') + '\u201d', 'Undo', function () { restoreQuery(snapshot); }, {
+        focus: true,
+        returnFocus: function () {
+          if (neighbour && cardEl(neighbour)) focusInCard(neighbour, '.sl-card-toggle');
+          else focusSearch();
+        }
+      });
     }).fail(function (xhr) {
       state.error = 'Delete failed (HTTP ' + xhr.status + '). You may not have write access.';
       render();
@@ -404,6 +422,7 @@ require([
       if (snap.expanded) state.expanded[doc._key] = true;
       render();
       revealCard(doc._key);
+      focusInCard(doc._key, '.sl-card-toggle');
       showToast('Query restored');
     }).fail(function (xhr) {
       state.error = 'Could not restore the query (HTTP ' + xhr.status + ').';
@@ -736,16 +755,18 @@ require([
     list.setAttribute('role', 'menu');
     list.setAttribute('aria-label', 'More actions for ' + (q.title || 'query'));
     [
-      ['Copy link', 'sl-menu-link', function () { copyText(linkTo(q._key)); showToast('Link copied'); }],
-      ['Duplicate', 'sl-menu-duplicate', function () { duplicateQuery(q); }],
-      ['Edit', 'sl-menu-edit', function () { openModal(q); }],
-      ['Delete', 'sl-menu-delete', function () { deleteQuery(q._key); }]
+      // the last value says whether focus goes back to the ⋯ button afterwards;
+      // the others move it themselves (into a dialog, or to the Undo button)
+      ['Copy link', 'sl-menu-link', function () { copyText(linkTo(q._key)); showToast('Link copied'); }, true],
+      ['Duplicate', 'sl-menu-duplicate', function () { duplicateQuery(q); }, false],
+      ['Edit', 'sl-menu-edit', function () { openModal(q); }, false],
+      ['Delete', 'sl-menu-delete', function () { deleteQuery(q._key); }, false]
     ].forEach(function (item) {
       var b = el('button', 'sl-menu-item ' + item[1], item[0]);
       b.type = 'button';
       b.tabIndex = -1;
       b.setAttribute('role', 'menuitem');
-      b.addEventListener('click', function (e) { e.stopPropagation(); closeMenu(false); item[2](); });
+      b.addEventListener('click', function (e) { e.stopPropagation(); closeMenu(item[3]); item[2](); });
       list.appendChild(b);
     });
     list.addEventListener('keydown', function (e) {
@@ -792,25 +813,47 @@ require([
 
   /* ── Notifications ─────────────────────────────────────────── */
   // One message at a time at the bottom of the screen; kept across re-renders
-  var toast = null, toastTimer = null;
-  function showToast(message, actionLabel, action) {
-    hideToast();
+  // With an action, opts.focus moves focus to its button so keyboard users can
+  // reach it; the notification then stays while it has focus or the pointer, and
+  // opts.returnFocus says where focus goes when it closes.
+  var toast = null, toastTimer = null, toastReturn = null;
+  function showToast(message, actionLabel, action, opts) {
+    opts = opts || {};
+    hideToast(true);
     toast = el('div', 'sl-toast');
     toast.setAttribute('role', 'status');
     toast.appendChild(el('span', 'sl-toast-text', message));
+    var delay = actionLabel ? 8000 : 3000;
+    var arm = function () { clearTimeout(toastTimer); toastTimer = setTimeout(function () { hideToast(); }, delay); };
+    var b = null;
     if (actionLabel) {
-      var b = el('button', 'sl-toast-action', actionLabel);
+      b = el('button', 'sl-toast-action', actionLabel);
       b.type = 'button';
-      b.addEventListener('click', function () { hideToast(); action(); });
+      b.addEventListener('click', function () { hideToast(true); action(); });
       toast.appendChild(b);
+      toastReturn = opts.returnFocus || null;
+      var t = toast;
+      t.addEventListener('mouseenter', function () { clearTimeout(toastTimer); });
+      t.addEventListener('focusin', function () { clearTimeout(toastTimer); });
+      t.addEventListener('mouseleave', function () { if (!t.contains(document.activeElement)) arm(); });
+      t.addEventListener('focusout', function (e) { if (!t.contains(e.relatedTarget) && !t.matches(':hover')) arm(); });
+      t.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hideToast(); }
+      });
     }
     $root[0].appendChild(toast);
-    toastTimer = setTimeout(hideToast, actionLabel ? 8000 : 3000);
+    arm();
+    if (b && opts.focus) b.focus({ preventScroll: true });
   }
-  function hideToast() {
+  // keepFocus: the caller moves focus itself, so returnFocus is not used
+  function hideToast(keepFocus) {
     clearTimeout(toastTimer);
+    var had = toast && toast.contains(document.activeElement);
     if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
     toast = null;
+    var back = toastReturn;
+    toastReturn = null;
+    if (had && !keepFocus && back) back();
   }
 
   // "Add query" in Splunk's app menu links to #new
@@ -852,9 +895,11 @@ require([
     }
   });
 
-  function focusSearch() {
+  function focusSearch(keepSelection) {
     var s = $root[0].querySelector('.sl-search-input');
-    if (s) { s.focus(); s.select(); }
+    if (!s) return;
+    s.focus({ preventScroll: true });
+    if (!keepSelection) s.select();
   }
 
   document.addEventListener('keydown', function (e) {
@@ -865,7 +910,41 @@ require([
     focusSearch();
   });
 
-  function render() {
+  /* ── Keeping focus across re-renders ───────────────────────── */
+  // Rendering rebuilds the page, which would drop keyboard focus. Controls carry
+  // a stable data-fid; the focused one is found again afterwards. If it has gone
+  // (a removed filter chip, say), focus moves to the search box.
+  function fid(node, id) { node.setAttribute('data-fid', id); return node; }
+
+  // On narrow panels the categories become a scrolling strip; its right edge
+  // fades out while more chips are hidden that way.
+  var stripObserver = null;
+  function watchStrip(strip) {
+    var update = function () {
+      strip.classList.toggle('sl-scroll-more', strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1);
+    };
+    strip.addEventListener('scroll', update);
+    if (stripObserver) stripObserver.disconnect();
+    if (window.ResizeObserver) { stripObserver = new ResizeObserver(update); stripObserver.observe(strip); }
+    update();
+  }
+
+  function keepingFocus(build) {
+    var a = document.activeElement;
+    var inside = a && a !== document.body && $root[0].contains(a) && !a.closest('.sl-modal, .sl-toast, .sl-menu');
+    var id = inside ? a.getAttribute('data-fid') : null;
+    build();
+    if (!inside || state.modal) return;
+    var now = document.activeElement;
+    if (now && now !== document.body && document.contains(now)) return;
+    var target = id && $root[0].querySelector('[data-fid="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+    if (target && target.offsetParent !== null && !target.disabled) target.focus({ preventScroll: true });
+    else focusSearch(true);
+  }
+
+  function render() { keepingFocus(build); }
+
+  function build() {
     closeMenu(false);
     $root.empty();
     var root = $root[0];
@@ -890,7 +969,7 @@ require([
 
     var sw = el('div', 'sl-search-wrap' + (state.search ? ' has-value' : ''));
     sw.appendChild(icon('sl-search-icon', 'search'));
-    var sInput = el('input', 'sl-search-input');
+    var sInput = fid(el('input', 'sl-search-input'), 'search');
     sInput.type = 'text';
     sInput.placeholder = 'Search queries, tags, SPL…';
     sInput.setAttribute('aria-label', 'Search queries');
@@ -915,7 +994,7 @@ require([
     sw.appendChild(clearBtn);
     topbar.appendChild(sw);
 
-    var themeBtn = el('button', 'sl-btn-theme');
+    var themeBtn = fid(el('button', 'sl-btn-theme'), 'theme');
     themeBtn.appendChild(icon(null, state.theme === 'light' ? 'moon' : 'sun'));
     themeBtn.type = 'button';
     themeBtn.title = state.theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
@@ -927,7 +1006,8 @@ require([
     });
     topbar.appendChild(themeBtn);
 
-    var addBtn = el('button', 'sl-btn-primary', '+ Add query');
+    var addBtn = fid(el('button', 'sl-btn-primary', '+ Add query'), 'add');
+    addBtn.type = 'button';
     addBtn.disabled = state.loading;
     addBtn.addEventListener('click', function () { openModal(null); });
     topbar.appendChild(addBtn);
@@ -946,7 +1026,7 @@ require([
     var heading = el('div', 'sl-side-heading-row');
     heading.appendChild(el('p', 'sl-side-heading', 'Category'));
     if (state.canManageCats) {
-      var manage = el('button', 'sl-side-manage', 'Manage');
+      var manage = fid(el('button', 'sl-side-manage', 'Manage'), 'manage');
       manage.type = 'button';
       manage.title = 'Add, rename, recolor, reorder or delete categories';
       manage.addEventListener('click', openCategoryModal);
@@ -956,8 +1036,9 @@ require([
     var c = counts();
     ['All', STARRED, MINE].concat(categoryNames()).forEach(function (cat) {
       var active = state.filterCat === cat;
-      var btn = el('button', 'sl-cat-btn' + (active ? ' active' : '') +
-        (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : ''));
+      var btn = fid(el('button', 'sl-cat-btn' + (active ? ' active' : '') +
+        (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : '')), 'cat:' + cat);
+      btn.type = 'button';
       var s = cat !== 'All' && cat !== STARRED && cat !== MINE ? catStyle(cat) : null;
       if (active && s) btn.style.color = s.text;
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -985,7 +1066,7 @@ require([
       var tagList = el('div', 'sl-side-tag-list');
       popular.forEach(function (pt) {
         var on = pt.tag.toLowerCase() === state.filterTag.toLowerCase();
-        var b = el('button', 'sl-tag sl-tag-btn sl-side-tag' + (on ? ' active' : ''));
+        var b = fid(el('button', 'sl-tag sl-tag-btn sl-side-tag' + (on ? ' active' : '')), 'ptag:' + pt.tag.toLowerCase());
         b.type = 'button';
         b.appendChild(document.createTextNode(pt.tag));
         b.appendChild(el('span', 'sl-side-tag-count', String(pt.count)));
@@ -1004,6 +1085,7 @@ require([
       '<br><small>Stored in KV Store \u2014 shared across this Splunk instance.</small>';
     side.appendChild(meta);
     layout.appendChild(side);
+    watchStrip(side);
 
     /* Main */
     var main = el('div', 'sl-main');
@@ -1043,8 +1125,10 @@ require([
   }
 
   function renderMainOnly() {
-    var main = document.getElementById('sl-main');
-    if (main) { main.innerHTML = ''; renderMain(main); }
+    keepingFocus(function () {
+      var main = document.getElementById('sl-main');
+      if (main) { main.innerHTML = ''; renderMain(main); }
+    });
   }
 
   function renderMain(main) {
@@ -1083,7 +1167,7 @@ require([
       (state.filterCat === MINE ? ' added by you' : state.filterCat !== 'All' ? ' in ' + state.filterCat : '') +
       (state.search ? ' matching "' + state.search + '"' : '')));
     if (state.filterTag) {
-      var chip = el('button', 'sl-tag-filter');
+      var chip = fid(el('button', 'sl-tag-filter'), 'tagchip');
       chip.type = 'button';
       chip.title = 'Stop filtering by this tag';
       chip.appendChild(el('span', null, '#' + state.filterTag));
@@ -1095,7 +1179,7 @@ require([
     toolbar.appendChild(left);
     var right = el('div', 'sl-toolbar-right');
     var wrapLabel = el('label', 'sl-wrap-toggle');
-    var wrapBox = el('input');
+    var wrapBox = fid(el('input'), 'wrap');
     wrapBox.type = 'checkbox';
     wrapBox.checked = state.wrap;
     wrapBox.addEventListener('change', function () {
@@ -1111,7 +1195,7 @@ require([
     views.setAttribute('role', 'group');
     views.setAttribute('aria-label', 'Layout');
     [['cards', 'Card view'], ['compact', 'Compact view']].forEach(function (v) {
-      var b = el('button', 'sl-view-btn' + (state.view === v[0] ? ' active' : ''));
+      var b = fid(el('button', 'sl-view-btn' + (state.view === v[0] ? ' active' : '')), 'view:' + v[0]);
       b.type = 'button';
       b.title = v[1];
       b.setAttribute('aria-label', v[1]);
@@ -1128,7 +1212,7 @@ require([
     right.appendChild(views);
     var sortWrap = el('label', 'sl-sort');
     sortWrap.appendChild(document.createTextNode('Sort'));
-    var sortSel = el('select', 'sl-sort-select');
+    var sortSel = fid(el('select', 'sl-sort-select'), 'sort');
     Object.keys(SORTS).forEach(function (k) {
       var o = el('option', null, SORTS[k]);
       o.value = k;
@@ -1152,9 +1236,23 @@ require([
       }
       empty.appendChild(el('p', null, state.filterCat === MINE && !state.search && !state.filterTag
         ? 'You haven\u2019t added any queries yet.' : 'No queries match.'));
-      var link = el('a', null, 'Add a new query');
-      link.addEventListener('click', function () { openModal(null); });
-      empty.appendChild(link);
+      var emptyActions = el('div', 'sl-empty-actions');
+      if (filteredView) {
+        var clear = fid(el('button', 'sl-link-btn sl-empty-clear',
+          state.search || state.filterTag ? 'Clear search and filters' : 'Show all queries'), 'empty-clear');
+        clear.type = 'button';
+        clear.addEventListener('click', function () {
+          state.search = ''; state.filterCat = 'All'; state.filterTag = '';
+          render();
+          focusSearch();
+        });
+        emptyActions.appendChild(clear);
+      }
+      var addLink = fid(el('button', 'sl-link-btn sl-empty-add', 'Add a new query'), 'empty-add');
+      addLink.type = 'button';
+      addLink.addEventListener('click', function () { openModal(null); });
+      emptyActions.appendChild(addLink);
+      empty.appendChild(emptyActions);
       main.appendChild(empty);
       return;
     }
@@ -1189,7 +1287,7 @@ require([
 
     var content = el('div', 'sl-card-content');
     var titleRow = el('div', 'sl-title-row');
-    var toggleBtn = el('button', 'sl-card-toggle');
+    var toggleBtn = fid(el('button', 'sl-card-toggle'), 'toggle:' + q._key);
     toggleBtn.type = 'button';
     toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     toggleBtn.appendChild(highlighted('span', 'sl-card-title', q.title || '(untitled)', state.search));
@@ -1215,6 +1313,7 @@ require([
       tags.forEach(function (t) {
         var activeTag = t.toLowerCase() === state.filterTag.toLowerCase();
         var tb = highlighted('button', 'sl-tag sl-tag-btn' + (activeTag ? ' active' : ''), t, state.search);
+        tb.setAttribute('data-fid', 'ctag:' + q._key + ':' + t.toLowerCase());
         tb.type = 'button';
         tb.title = activeTag ? 'Stop filtering by this tag' : 'Show queries tagged ' + t;
         tb.setAttribute('aria-pressed', activeTag ? 'true' : 'false');
@@ -1230,7 +1329,7 @@ require([
     hdr.appendChild(content);
 
     var fav = isFavorite(q._key);
-    var star = el('button', 'sl-star' + (fav ? ' on' : ''));
+    var star = fid(el('button', 'sl-star' + (fav ? ' on' : '')), 'star:' + q._key);
     star.type = 'button';
     star.title = fav ? 'Remove from starred' : 'Star this query';
     star.setAttribute('aria-label', star.title);
@@ -1259,7 +1358,8 @@ require([
 
       var actions = el('div', 'sl-actions');
 
-      var copyBtn = el('button', 'sl-btn-sm sl-btn-copy', 'Copy SPL');
+      var copyBtn = fid(el('button', 'sl-btn-sm sl-btn-copy', 'Copy SPL'), 'copy:' + q._key);
+      copyBtn.type = 'button';
       copyBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         copyText(q.spl || '');
@@ -1268,13 +1368,17 @@ require([
       });
       actions.appendChild(copyBtn);
 
-      var openLink = el('a', 'sl-btn-sm sl-btn-open', 'Open in Search \u2197');
+      var openLink = fid(el('a', 'sl-btn-sm sl-btn-open', 'Open in Search'), 'open:' + q._key);
+      var arrow = el('span', null, '\u2197');
+      arrow.setAttribute('aria-hidden', 'true');
+      openLink.appendChild(arrow);
+      openLink.appendChild(el('span', 'sl-sr-only', ' (opens in new tab)'));
       openLink.href = searchUrl(q.spl || '');
       openLink.target = '_blank';
       openLink.addEventListener('click', function (e) { e.stopPropagation(); recordUse(q._key); });
       actions.appendChild(openLink);
 
-      var more = el('button', 'sl-btn-sm sl-btn-edit sl-more', '\u22ef');
+      var more = fid(el('button', 'sl-btn-sm sl-btn-edit sl-more', '\u22ef'), 'more:' + q._key);
       more.type = 'button';
       more.title = 'More actions';
       more.setAttribute('aria-label', 'More actions');
@@ -1342,6 +1446,7 @@ require([
   }
 
   function closeModal() {
+    state.saving = false;
     state.modal = null; state.form = null; state.formError = null;
     state.catDraft = null; state.catError = null;
     state.formSnapshot = null; state.confirmDiscard = false;
@@ -1359,17 +1464,20 @@ require([
       actions.setAttribute('role', 'alert');
       actions.appendChild(el('span', 'sl-discard-text', 'Discard your changes?'));
       var keep = el('button', 'sl-btn-cancel sl-discard-keep', 'Keep editing');
+      keep.type = 'button';
       keep.addEventListener('click', function () {
         state.confirmDiscard = false;
         render();
         focusModalField('.sl-input');
       });
       var discard = el('button', 'sl-btn-discard', 'Discard');
+      discard.type = 'button';
       discard.addEventListener('click', closeModal);
       actions.appendChild(keep);
       actions.appendChild(discard);
     } else {
       var cancel = el('button', 'sl-btn-cancel', 'Cancel');
+      cancel.type = 'button';
       cancel.addEventListener('click', cancelModal);
       actions.appendChild(cancel);
       actions.appendChild(save);
@@ -1377,8 +1485,23 @@ require([
     return actions;
   }
 
+  // While a save is in flight the Save button is disabled and says so, which
+  // also stops a second click or Ctrl+Enter from saving twice.
+  function startSaving(save) {
+    state.saving = true;
+    save.disabled = true;
+    save.textContent = 'Saving\u2026';
+    save.closest('.sl-modal').setAttribute('aria-busy', 'true');
+  }
+
   function dialog(modal, save) {
     var overlay = el('div', 'sl-overlay');
+    save.type = 'button';
+    if (state.saving) {
+      save.disabled = true;
+      save.textContent = 'Saving\u2026';
+      modal.setAttribute('aria-busy', 'true');
+    }
     modal.appendChild(modalActions(save));
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
@@ -1408,6 +1531,7 @@ require([
     if (state.formError) {
       errorEl = el('p', 'sl-form-error', state.formError);
       errorEl.id = 'sl-form-error';
+      errorEl.setAttribute('role', 'alert');
       modal.appendChild(errorEl);
     }
     var invalid = state.formInvalid || {};
@@ -1487,6 +1611,7 @@ require([
       if (e.key === 'Enter') { e.preventDefault(); addTag(); }
     });
     var tagBtn = el('button', 'sl-btn-tagadd', 'Add');
+    tagBtn.type = 'button';
     tagBtn.addEventListener('click', addTag);
     tagRow.appendChild(tagInp);
     tagRow.appendChild(tagBtn);
@@ -1494,12 +1619,18 @@ require([
 
     var tagWrap = el('div', 'sl-tags');
     tagWrap.style.marginBottom = '16px';
-    f.tags.forEach(function (t) {
+    f.tags.forEach(function (t, i) {
       var tag = el('span', 'sl-tag', t);
       var rm = el('button', 'sl-tag-rm', '\u00d7');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'Remove tag ' + t);
       rm.addEventListener('click', function () {
         f.tags = f.tags.filter(function (x) { return x !== t; });
         render();
+        // focus the tag that took its place, else the previous one, else the tag input
+        var rms = $root[0].querySelectorAll('.sl-modal .sl-tag-rm');
+        var next = rms[Math.min(i, rms.length - 1)];
+        if (next) next.focus(); else focusModalField('.sl-tagrow .sl-input');
       });
       tag.appendChild(rm);
       tagWrap.appendChild(tag);
@@ -1508,6 +1639,7 @@ require([
 
     var save = el('button', 'sl-btn-primary', 'Save query');
     save.addEventListener('click', function () {
+      if (state.saving) return;
       if (!f.title.trim() || !f.spl.trim()) {
         state.formError = 'Title and SPL query are required.';
         state.formInvalid = {};
@@ -1522,6 +1654,7 @@ require([
         category: f.category, tags: f.tags.join(','),
         created_at: f.created_at || today(), author: f.author || currentUser()
       };
+      startSaving(save);
       if (state.modal === 'new') createQuery(payload);
       else updateQuery(f._key, payload);
     });
@@ -1571,13 +1704,18 @@ require([
   // Saves the edited list. Renamed categories carry their queries along, and
   // queries in deleted categories move to Other. Query records are rewritten in
   // full (the KV Store has no partial update), so this is an admin action.
-  function saveCategories() {
+  function saveCategories(save) {
+    if (state.saving) return;
     var rows = state.catDraft;
     var err = categoryError(rows);
     if (err) { state.catError = err; render(); return; }
+    startSaving(save);
 
+    // A new row keeps the key it is given here, so saving again after a failure
+    // updates the same record instead of adding a second one
     var docs = rows.map(function (r, i) {
-      return { _key: r._key || newCategoryKey(r.name), name: r.name.trim(), color: r.color, order: i };
+      if (!r._key) r._key = newCategoryKey(r.name);
+      return { _key: r._key, name: r.name.trim(), color: r.color, order: i };
     });
     var kept = {};
     docs.forEach(function (d) { kept[d._key] = true; });
@@ -1618,10 +1756,12 @@ require([
       closeModal();
       showToast('Categories updated');
     }).fail(function (xhr) {
+      state.saving = false;
       state.catError = (xhr && xhr.status === 403)
         ? 'You do not have permission to change categories.'
         : 'Could not save categories (HTTP ' + (xhr ? xhr.status : '?') + '). Please try again.';
       render();
+      focusModalField('.sl-modal-actions .sl-btn-primary');
     });
   }
 
@@ -1631,7 +1771,11 @@ require([
     modal.appendChild(el('h2', null, 'Categories'));
     modal.appendChild(el('p', 'sl-cat-hint',
       'Renaming a category updates the queries in it. Deleting one moves its queries to Other.'));
-    if (state.catError) modal.appendChild(el('p', 'sl-form-error', state.catError));
+    if (state.catError) {
+      var catErr = el('p', 'sl-form-error', state.catError);
+      catErr.setAttribute('role', 'alert');
+      modal.appendChild(catErr);
+    }
 
     var counts = {};
     state.queries.forEach(function (q) { counts[q.category] = (counts[q.category] || 0) + 1; });
@@ -1720,7 +1864,7 @@ require([
     modal.appendChild(add);
 
     var save = el('button', 'sl-btn-primary', 'Save categories');
-    save.addEventListener('click', saveCategories);
+    save.addEventListener('click', function () { saveCategories(save); });
     return dialog(modal, save);
   }
 
