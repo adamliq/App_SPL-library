@@ -35,7 +35,7 @@ require([
   var PALETTE = {
     // accent colours dots and stripes; text (where given) is the darker shade used
     // for category names, which needs 4.5:1 on the badge tint and the selected filter
-    blue:   { dark: { bg: '#1a2740', accent: '#4f8ef7' }, light: { bg: '#e6eefd', accent: '#2563eb', text: '#1d4ed8' } },
+    blue:   { dark: { bg: '#1a2740', accent: '#4f8ef7', text: '#7eb8f7' }, light: { bg: '#e6eefd', accent: '#2563eb', text: '#1d4ed8' } },
     green:  { dark: { bg: '#1a2c28', accent: '#3ecf8e' }, light: { bg: '#e1f7ec', accent: '#059669', text: '#047857' } },
     purple: { dark: { bg: '#2a1f38', accent: '#b085f5' }, light: { bg: '#f2e9fb', accent: '#7c3aed' } },
     amber:  { dark: { bg: '#2a2010', accent: '#f5a623' }, light: { bg: '#fdf1de', accent: '#d97706', text: '#92400e' } },
@@ -166,7 +166,8 @@ require([
     state.tagMode = p.get('tagmode') === 'all' ? 'all' : 'any';
     FACETS.forEach(function (k) { state.facets[k] = uniqLower(p.getAll(k).map(function (v) { return v.toLowerCase(); })); });
     state.time = TIMES.hasOwnProperty(p.get('time')) ? p.get('time') : '';
-    state.sort = SORTS.hasOwnProperty(p.get('sort')) ? p.get('sort') : 'newest';
+    // Best match is the default while searching, the same as when typing a search
+    state.sort = SORTS.hasOwnProperty(p.get('sort')) ? p.get('sort') : (state.search ? 'best' : 'newest');
     state.pendingOpen = p.get('open') || null;
     state.pendingNew = p.has('new');
   }
@@ -180,7 +181,7 @@ require([
     if (state.tags.length > 1 && state.tagMode === 'all') p.set('tagmode', 'all');
     FACETS.forEach(function (k) { state.facets[k].forEach(function (v) { p.append(k, v); }); });
     if (state.time) p.set('time', state.time);
-    if (state.sort !== 'newest' && (state.sort !== 'best' || state.search)) p.set('sort', state.sort);
+    if (state.sort !== (state.search ? 'best' : 'newest') && !(state.sort === 'best' && !state.search)) p.set('sort', state.sort);
     if (state.linkKey && state.expanded[state.linkKey]) p.set('open', state.linkKey);
     var hash = p.toString();
     var base = window.location.pathname + window.location.search;
@@ -1282,7 +1283,9 @@ require([
 
   // Library rows (scope: one at a time) and category rows (any number at once)
   function sideButton(cat, n, isScope) {
-    var active = isScope ? state.scope === cat : state.cats.indexOf(cat) !== -1;
+    // "All queries" counts as chosen only while no category narrows it
+    var active = isScope ? state.scope === cat && (cat !== 'All' || !state.cats.length)
+                         : state.cats.indexOf(cat) !== -1;
     var btn = fid(el('button', 'sl-cat-btn' + (active ? ' active' : '') + (n ? '' : ' sl-none') +
       (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : '')), 'cat:' + cat);
     btn.type = 'button';
@@ -1419,7 +1422,7 @@ require([
     var head = el('div', 'sl-side-head');
     head.appendChild(el('h2', 'sl-side-title', 'Filters'));
     if (filtersActive()) {
-      var clear = fid(el('button', 'sl-side-clear', 'Clear all'), 'clear-all');
+      var clear = fid(el('button', 'sl-link-btn sl-side-clear', 'Clear all'), 'clear-all');
       clear.type = 'button';
       clear.title = 'Clear the search and every filter';
       clear.addEventListener('click', clearFilters);

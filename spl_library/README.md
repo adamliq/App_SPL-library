@@ -57,9 +57,10 @@ private_classic check sets (0 failures; every build is checked):
 - Keyboard friendly: press / to search, Esc to clear, Tab to a card's title and
   press Enter/Space to expand it, Ctrl/Cmd+Enter to save in the query form, Esc
   to close a form (asking first if it has changes); Tab stays inside open forms
-- Accessible colours: text, form fields and focus rings meet WCAG 2.2 AA
-  contrast in both themes, every control shows a visible focus ring, and the
-  selected filter is marked by a bar as well as colour
+- Accessible colours: text (search highlights included), form fields and
+  focus rings meet WCAG 2.2 AA contrast in both themes, every control shows a
+  visible focus ring, and the selected filter is marked by a bar as well as
+  colour
 - Keyboard focus stays on the control you used when filters, views, sort or
   theme change; after a delete it moves to Undo, which stays until you move on
   (Esc dismisses it)

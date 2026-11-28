@@ -69,7 +69,7 @@ the container and the test.
 `npm test` logs in, then checks the full-page layout (no gutters, filling the
 window, the view heading), search and its keyboard shortcuts, card
 expand/collapse (by keyboard on the title and by mouse on the header), visible
-focus rings, keyboard focus staying put when filters, views, sort and theme
+focus rings, search-highlight colours, keyboard focus staying put when filters, views, sort and theme
 change, form placeholders and required-field errors, saving once on a double
 click or a failed-then-retried save (by slowing or failing the app's requests),
 the theme toggle, the narrow-panel layout, the add-query form,
