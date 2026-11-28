@@ -24,13 +24,15 @@ require([
   var OTHER = 'Other';                 // fallback category: cannot be renamed or deleted
   var RESERVED_NAMES = ['all', 'starred', 'mine'];
   var PALETTE = {
-    blue:   { dark: { bg: '#1a2740', accent: '#4f8ef7' }, light: { bg: '#e6eefd', accent: '#2563eb' } },
-    green:  { dark: { bg: '#1a2c28', accent: '#3ecf8e' }, light: { bg: '#e1f7ec', accent: '#059669' } },
+    // accent colours dots and stripes; text (where given) is the darker shade used
+    // for category names, which needs 4.5:1 on the badge tint and the selected filter
+    blue:   { dark: { bg: '#1a2740', accent: '#4f8ef7' }, light: { bg: '#e6eefd', accent: '#2563eb', text: '#1d4ed8' } },
+    green:  { dark: { bg: '#1a2c28', accent: '#3ecf8e' }, light: { bg: '#e1f7ec', accent: '#059669', text: '#047857' } },
     purple: { dark: { bg: '#2a1f38', accent: '#b085f5' }, light: { bg: '#f2e9fb', accent: '#7c3aed' } },
-    amber:  { dark: { bg: '#2a2010', accent: '#f5a623' }, light: { bg: '#fdf1de', accent: '#d97706' } },
-    teal:   { dark: { bg: '#102a2a', accent: '#2dd4bf' }, light: { bg: '#dff6f4', accent: '#0d9488' } },
-    pink:   { dark: { bg: '#331a2a', accent: '#f472b6' }, light: { bg: '#fce7f3', accent: '#db2777' } },
-    red:    { dark: { bg: '#331a1d', accent: '#f87171' }, light: { bg: '#fee2e2', accent: '#dc2626' } },
+    amber:  { dark: { bg: '#2a2010', accent: '#f5a623' }, light: { bg: '#fdf1de', accent: '#d97706', text: '#92400e' } },
+    teal:   { dark: { bg: '#102a2a', accent: '#2dd4bf' }, light: { bg: '#dff6f4', accent: '#0d9488', text: '#0f766e' } },
+    pink:   { dark: { bg: '#331a2a', accent: '#f472b6' }, light: { bg: '#fce7f3', accent: '#db2777', text: '#be185d' } },
+    red:    { dark: { bg: '#331a1d', accent: '#f87171' }, light: { bg: '#fee2e2', accent: '#dc2626', text: '#b91c1c' } },
     indigo: { dark: { bg: '#1e1f3a', accent: '#818cf8' }, light: { bg: '#e0e7ff', accent: '#4f46e5' } },
     slate:  { dark: { bg: '#1e2030', accent: '#8899aa' }, light: { bg: '#e9ecf2', accent: '#475569' } }
   };
@@ -49,7 +51,8 @@ require([
   function catStyle(name) {
     var c = findCategory(name);
     var swatch = PALETTE[c && c.color] || PALETTE.slate;
-    return swatch[state.theme] || swatch.dark;
+    var t = swatch[state.theme] || swatch.dark;
+    return { bg: t.bg, accent: t.accent, text: t.text || t.accent };
   }
 
   /* ── Theme ────────────────────────────────────────────────── */
@@ -956,7 +959,7 @@ require([
       var btn = el('button', 'sl-cat-btn' + (active ? ' active' : '') +
         (cat === STARRED ? ' sl-cat-starred' : cat === MINE ? ' sl-cat-mine' : ''));
       var s = cat !== 'All' && cat !== STARRED && cat !== MINE ? catStyle(cat) : null;
-      if (active && s) btn.style.color = s.accent;
+      if (active && s) btn.style.color = s.text;
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       var left = el('span', 'sl-cat-left');
       if (cat === STARRED) {
@@ -1170,28 +1173,31 @@ require([
 
     var hdr = el('div', 'sl-card-header');
     if (state.view === 'compact' && q.description) hdr.title = q.description;
-    hdr.tabIndex = 0;
-    hdr.setAttribute('role', 'button');
-    hdr.setAttribute('aria-expanded', open ? 'true' : 'false');
     function toggle(refocus) {
       state.expanded[q._key] = !state.expanded[q._key];
       if (state.expanded[q._key]) state.linkKey = q._key;
       else if (state.linkKey === q._key) state.linkKey = null;
       renderMainOnly();
-      if (refocus) focusInCard(q._key, '.sl-card-header');
+      if (refocus) focusInCard(q._key, '.sl-card-toggle');
     }
-    hdr.addEventListener('click', function () { toggle(false); });
-    hdr.addEventListener('keydown', function (e) {
-      if (e.target !== hdr) return;
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(true); }
+    // The title is the expand/collapse button; the rest of the header is a larger
+    // mouse target for it. Other controls stay outside it, so none are nested.
+    hdr.addEventListener('click', function (e) {
+      if (e.target.closest('button, a, input, select')) return;
+      toggle(false);
     });
 
     var content = el('div', 'sl-card-content');
     var titleRow = el('div', 'sl-title-row');
-    titleRow.appendChild(highlighted('span', 'sl-card-title', q.title || '(untitled)', state.search));
+    var toggleBtn = el('button', 'sl-card-toggle');
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggleBtn.appendChild(highlighted('span', 'sl-card-title', q.title || '(untitled)', state.search));
+    toggleBtn.addEventListener('click', function (e) { e.stopPropagation(); toggle(e.detail === 0); });
+    titleRow.appendChild(toggleBtn);
     var badge = el('span', 'sl-badge');
     badge.style.background = s.bg;
-    badge.style.color = s.accent;
+    badge.style.color = s.text;
     var bdot = el('span', 'sl-badge-dot');
     bdot.style.background = s.accent;
     badge.appendChild(bdot);
@@ -1203,8 +1209,9 @@ require([
     if (q.description) content.appendChild(highlighted('p', 'sl-card-desc', q.description, state.search));
 
     var tags = tagsOf(q);
+    var tw = null;
     if (tags.length) {
-      var tw = el('div', 'sl-tags');
+      tw = el('div', 'sl-tags sl-card-tags');
       tags.forEach(function (t) {
         var activeTag = t.toLowerCase() === state.filterTag.toLowerCase();
         var tb = highlighted('button', 'sl-tag sl-tag-btn' + (activeTag ? ' active' : ''), t, state.search);
@@ -1218,7 +1225,6 @@ require([
         });
         tw.appendChild(tb);
       });
-      content.appendChild(tw);
     }
     if (!open && q.spl) content.appendChild(splBlock('div', 'sl-card-preview', previewLine(q.spl, state.search), state.search));
     hdr.appendChild(content);
@@ -1236,6 +1242,7 @@ require([
     icons.appendChild(icon('sl-chevron', 'chevron'));
     hdr.appendChild(icons);
     c.appendChild(hdr);
+    if (tw) c.appendChild(tw);
 
     if (open) {
       var exp = el('div', 'sl-card-expanded');
@@ -1306,6 +1313,7 @@ require([
 
   function openModal(q) {
     state.formError = null;
+    state.formInvalid = {};
     state.confirmDiscard = false;
     state.tagInput = '';
     if (q) {
@@ -1396,13 +1404,40 @@ require([
 
     var modal = el('div', 'sl-modal');
     modal.appendChild(el('h2', null, state.modal === 'new' ? 'Add query' : 'Edit query'));
-    if (state.formError) modal.appendChild(el('p', 'sl-form-error', state.formError));
+    var errorEl = null;
+    if (state.formError) {
+      errorEl = el('p', 'sl-form-error', state.formError);
+      errorEl.id = 'sl-form-error';
+      modal.appendChild(errorEl);
+    }
+    var invalid = state.formInvalid || {};
+
+    // Required fields left empty on Save are outlined and point at the message;
+    // typing into one clears its mark, and the message once none are left.
+    function markRequired(field, key) {
+      if (!invalid[key]) return;
+      field.classList.add('sl-invalid');
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', 'sl-form-error');
+      field.addEventListener('input', function () {
+        if (!this.value.trim() || !invalid[key]) return;
+        delete invalid[key];
+        field.classList.remove('sl-invalid');
+        field.removeAttribute('aria-invalid');
+        field.removeAttribute('aria-describedby');
+        if (!Object.keys(invalid).length) {
+          state.formError = null;
+          if (errorEl && errorEl.parentNode) errorEl.parentNode.removeChild(errorEl);
+        }
+      });
+    }
 
     function input(label, key, placeholder) {
       modal.appendChild(el('label', 'sl-label', label));
       var i = el('input', 'sl-input');
       i.type = 'text'; i.value = f[key]; i.placeholder = placeholder || '';
       i.addEventListener('input', function () { f[key] = this.value; });
+      markRequired(i, key);
       modal.appendChild(i);
     }
 
@@ -1436,6 +1471,7 @@ require([
       preview.appendChild(splBlock('pre', 'sl-spl wrap sl-form-preview', f.spl));
     }
     ta.addEventListener('input', function () { f.spl = this.value; updatePreview(); });
+    markRequired(ta, 'spl');
     modal.appendChild(ta);
     updatePreview();
     modal.appendChild(preview);
@@ -1474,7 +1510,11 @@ require([
     save.addEventListener('click', function () {
       if (!f.title.trim() || !f.spl.trim()) {
         state.formError = 'Title and SPL query are required.';
+        state.formInvalid = {};
+        if (!f.title.trim()) state.formInvalid.title = true;
+        if (!f.spl.trim()) state.formInvalid.spl = true;
         render();
+        focusModalField('.sl-invalid');
         return;
       }
       var payload = {

@@ -69,12 +69,32 @@ function check(ok, what) {
   await page.waitForTimeout(200);
   check((await cards().count()) === total, 'Escape clears the search');
 
-  await page.focus('.sl-card-header');
+  await page.focus('.sl-card-toggle');
+  check(await page.evaluate(() => getComputedStyle(document.querySelector('.sl-card-header')).outlineStyle) === 'solid',
+    'a focused card title rings the whole card header');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(250);
   check((await page.locator('.sl-card.open').count()) === 1, 'Enter expands a card');
-  check(await active('.sl-card-header'), 'focus stays on the card after expanding');
+  check(await active('.sl-card-toggle'), 'focus stays on the card after expanding');
+  check(await page.getAttribute('.sl-card.open .sl-card-toggle', 'aria-expanded') === 'true', 'the title button reports the card as expanded');
+  check(await page.locator('.sl-card-header .sl-tag-btn').count() === 0, 'tag buttons sit outside the card’s toggle area');
   await snap('dark-expanded');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(250);
+  // the empty right-hand part of the header is still a mouse target
+  const hb = await cards().first().locator('.sl-card-header').boundingBox();
+  await page.mouse.click(hb.x + hb.width - 80, hb.y + 12);
+  await page.waitForTimeout(250);
+  check((await page.locator('.sl-card.open').count()) === 1, 'clicking the card header expands it');
+  await page.mouse.click(hb.x + hb.width - 80, hb.y + 12);
+  await page.waitForTimeout(250);
+
+  // Focus is visible on the sort menu, the same as on buttons
+  await page.focus('.sl-sort-select');
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  check(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle) === 'solid'
+    && await active('.sl-sort-select'), 'the sort menu shows a focus ring');
 
   await page.click('.sl-btn-theme');
   await page.waitForTimeout(300);
@@ -103,7 +123,7 @@ function check(ok, what) {
 
   // Long SPL lines wrap by default; turning wrapping off is remembered
   const longCard = cards().filter({ hasText: 'Microsoft 365' });
-  if (!/\bopen\b/.test(await longCard.getAttribute('class'))) await longCard.locator('.sl-card-header').click();
+  if (!/\bopen\b/.test(await longCard.getAttribute('class'))) await longCard.locator('.sl-card-toggle').click();
   const narrowRoot = w => page.evaluate(w => { document.getElementById('spl-library-root').style.width = w; }, w);
   const splFits = () => longCard.locator('.sl-spl').evaluate(e => e.scrollWidth <= e.clientWidth + 1);
   await narrowRoot('560px');
@@ -217,6 +237,33 @@ function check(ok, what) {
   check(await active('.sl-modal'), 'add-query form focuses its first field');
   await page.mouse.click(5, 5);
   check(await page.isVisible('.sl-modal'), 'clicking outside does not close the form');
+
+  // Placeholders use the app's own muted text colour, not Splunk's faint grey
+  const ph = await page.evaluate(() => {
+    const i = document.querySelector('.sl-modal .sl-input');
+    const muted = getComputedStyle(document.getElementById('spl-library-root')).getPropertyValue('--sl-text-muted').trim();
+    const probe = document.createElement('span');
+    probe.style.color = muted;
+    document.body.appendChild(probe);
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return getComputedStyle(i, '::placeholder').color === want;
+  });
+  check(ph, 'form placeholders use the muted text colour');
+
+  // Saving with required fields empty marks those fields and links the message
+  await page.click('.sl-modal .sl-btn-primary');
+  await page.waitForTimeout(200);
+  const invalid = await page.locator('.sl-modal [aria-invalid="true"]').evaluateAll(es => es.map(e => e.tagName + ':' + e.getAttribute('aria-describedby')));
+  check(invalid.join(',') === 'INPUT:sl-form-error,TEXTAREA:sl-form-error', 'empty Title and SPL are marked invalid and point at the error');
+  check(await active('.sl-modal .sl-input.sl-invalid'), 'focus moves to the first empty required field');
+  await snap('light-form-invalid');
+  await page.keyboard.type('x');
+  check(await page.locator('.sl-modal .sl-input.sl-invalid').count() === 0 && await page.isVisible('.sl-modal .sl-form-error'),
+    'typing a title clears its mark but keeps the message while SPL is empty');
+  await page.fill('.sl-modal .sl-textarea', 'x');
+  check(await page.locator('.sl-modal .sl-invalid').count() === 0 && !(await page.isVisible('.sl-modal .sl-form-error')),
+    'filling both fields removes the error');
   await page.fill('.sl-modal .sl-input >> nth=0', title);
   await page.fill('.sl-modal .sl-textarea',
     `index=_internal sourcetype=splunkd ${token}\n| stats count by component\n| where count > 5`);
@@ -232,7 +279,7 @@ function check(ok, what) {
     return { status: r.status, body: r.ok ? await r.json() : null };
   }, [coll, k]);
   const isOpen = async (c = card) => /\bopen\b/.test(await c.getAttribute('class'));
-  const expand = async () => { if (!(await isOpen())) await card.locator('.sl-card-header').click(); };
+  const expand = async () => { if (!(await isOpen())) await card.locator('.sl-card-toggle').click(); };
 
   // Syntax highlighting and search-match highlighting
   await expand();
@@ -504,7 +551,7 @@ function check(ok, what) {
   const otherRow = (await catNames()).indexOf('Other');
   check(await page.isDisabled(`.sl-cat-row >> nth=${otherRow} >> .sl-cat-delete`), 'Other cannot be deleted');
   await page.click('.sl-cat-modal .sl-btn-cancel');
-  if (!/\bopen\b/.test(await catCard.getAttribute('class'))) await catCard.locator('.sl-card-header').click();
+  if (!/\bopen\b/.test(await catCard.getAttribute('class'))) await catCard.locator('.sl-card-toggle').click();
   await menuAction(catCard, '.sl-menu-delete');
   await catCard.waitFor({ state: 'detached', timeout: 15000 });
 
