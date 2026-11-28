@@ -14,8 +14,11 @@ private_classic check sets (0 failures; every build is checked):
 
 ## Features
 
+- Full-page layout: the app fills Splunk's content area below its header, with
+  a full-height filter sidebar, a heading naming the current view, and the
+  query list centred at a readable width on wide screens
 - Card-based interface with light and dark themes (toggle in the top bar)
-- Layout adapts to the panel width; categories become a chip strip on narrow panels
+- Layout adapts to the window width; categories become a chip strip on narrow screens
 - Full-text search across titles, descriptions, tags, and SPL, with matches
   highlighted on the cards
 - Category filters with live counts, plus Starred and Mine (queries you added)
