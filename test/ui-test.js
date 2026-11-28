@@ -83,6 +83,13 @@ function check(ok, what) {
   await page.locator('.sl-cat-btn', { hasText: 'Security' }).click();
   check(await page.textContent('.sl-page-title') === 'Security' && await page.isVisible('.sl-page-title .sl-page-dot'),
     'choosing a category changes the heading, with its colour');
+  check(await page.getAttribute('.sl-cat-btn[data-fid="cat:All"]', 'aria-pressed') === 'false',
+    '"All queries" is not shown as chosen while a category narrows the list');
+  check(await page.evaluate(() => getComputedStyle(document.querySelector('.sl-page-title')).fontSize) === '22px',
+    'the page heading keeps its own size over Splunk\u2019s');
+  await page.focus('.sl-topnav-link[data-fid="nav:search"]');
+  check(await page.evaluate(() => getComputedStyle(document.activeElement).boxShadow) === 'none',
+    'focused links show the app\u2019s outline only, without Splunk\u2019s glow');
   await page.locator('.sl-cat-btn').first().click();
   const bar = await page.evaluate(() => {
     const c = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.top + r.height / 2; };
@@ -117,6 +124,10 @@ function check(ok, what) {
   check(await active('.sl-card-toggle'), 'focus stays on the card after expanding');
   check(await page.getAttribute('.sl-card.open .sl-card-toggle', 'aria-expanded') === 'true', 'the title button reports the card as expanded');
   check(await page.locator('.sl-card-header .sl-tag-btn').count() === 0, 'tag buttons sit outside the card’s toggle area');
+  check(await page.evaluate(() => {
+    const c = document.querySelector('.sl-card.open'), t = c && c.querySelector('.sl-card-tags');
+    return !t || t.getBoundingClientRect().top - c.querySelector('.sl-card-header').getBoundingClientRect().bottom >= 4;
+  }), 'the focus ring on a card header has room above the tag row');
   await snap('dark-expanded');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(250);
@@ -499,6 +510,14 @@ function check(ok, what) {
   await page.waitForTimeout(200);
   check((await cards().count()) === 1, 'search finds a query by a word inside its SPL');
   check((await card.locator('mark.sl-hit').count()) >= 2, 'search matches are highlighted in the title and SPL');
+  check(await page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = getComputedStyle(document.getElementById('spl-library-root')).getPropertyValue('--sl-text-primary');
+    document.body.appendChild(probe);
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return [...document.querySelectorAll('#sl-main mark.sl-hit, #sl-main mark.sl-hit *')].every(m => getComputedStyle(m).color === want);
+  }), 'highlighted words use the primary text colour, including inside SPL colouring');
   await snap('light-search-highlight');
 
   // Shareable URL: view state is written to the URL and restored on reload
@@ -532,6 +551,23 @@ function check(ok, what) {
   await page.waitForTimeout(200);
   check(await page.inputValue('.sl-sort-select') === 'newest' && await page.locator('.sl-sort-select option[value="best"]').count() === 0,
     'clearing the search goes back to Newest');
+  await page.evaluate(t => { location.hash = 'q=' + t; }, token);
+  await page.waitForTimeout(300);
+  check(await page.inputValue('.sl-sort-select') === 'best' && !hash().includes('sort='),
+    'a search arriving in a link also sorts by Best match');
+  // A matched word inside a chosen (solid) tag stays legible
+  const someTag = await page.locator('.sl-side-tag').last().getAttribute('data-tag').catch(() => null);
+  await page.evaluate(() => { location.hash = ''; });
+  await page.waitForTimeout(300);
+  const tagNow = someTag || await page.locator('.sl-side-tag').first().getAttribute('data-tag');
+  await page.evaluate(t => { location.hash = 'q=' + t + '&tag=' + t; }, tagNow);
+  await page.waitForTimeout(300);
+  check(await page.evaluate(() => {
+    const m = document.querySelector('#sl-main .sl-tag-btn.active mark.sl-hit');
+    return !!m && getComputedStyle(m).backgroundColor === 'rgb(253, 230, 138)' && getComputedStyle(m).color === 'rgb(15, 23, 42)';
+  }), 'a search match inside a chosen tag is dark text on solid yellow');
+  await page.evaluate(() => { location.hash = ''; });
+  await page.waitForTimeout(300);
 
   // Facet filters from the SPL, as a chip that removes them
   await page.evaluate(() => { location.hash = 'cmd=where&index=_internal'; });
