@@ -38,13 +38,17 @@ private_classic check sets (0 failures; every build is checked):
   counts as a use)
 - Shareable links: the address bar always reflects the current search, category,
   sort and open query, and "Copy link" on a card copies a link that opens it
-- Keyboard friendly: press / to search, Esc to clear, Enter/Space to expand a card,
-  Ctrl/Cmd+Enter to save in the query form, Esc to close a form (asking first if
-  it has changes); Tab stays inside open forms
+- Keyboard friendly: press / to search, Esc to clear, Tab to a card's title and
+  press Enter/Space to expand it, Ctrl/Cmd+Enter to save in the query form, Esc
+  to close a form (asking first if it has changes); Tab stays inside open forms
+- Accessible colours: text, form fields and focus rings meet WCAG 2.2 AA
+  contrast in both themes, every control shows a visible focus ring, and the
+  selected filter is marked by a bar as well as colour
 - Copy SPL to clipboard with one click
 - "Open in Search" — runs the saved query directly in the Search app
 - Add / edit / delete queries via a modal form with tag management; Cancel
-  asks before discarding unsaved changes
+  asks before discarding unsaved changes. Saving with Title or SPL empty
+  outlines those fields and announces the error to screen readers
 - Deleting a query shows an Undo notification that restores it completely,
   including its use count and star; saves are confirmed the same way
 - Splunk's app menu links straight to Starred and to the add-query form

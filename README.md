@@ -67,7 +67,8 @@ throwaway default for local use; set `SPLUNK_PASSWORD` to change it, for both
 the container and the test.
 
 `npm test` logs in, then checks search and its keyboard shortcuts, card
-expand/collapse, the theme toggle, the narrow-panel layout, the add-query form,
+expand/collapse (by keyboard on the title and by mouse on the header), visible
+focus rings, form placeholders and required-field errors, the theme toggle, the narrow-panel layout, the add-query form,
 SPL and search-match highlighting, tag filtering, line wrapping, the sticky
 top bar and sidebar, the compact view, the discard prompt, Escape and Tab in
 dialogs, Splunk's app menu links and icon, Undo after delete, the More menu,
