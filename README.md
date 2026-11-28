@@ -75,7 +75,7 @@ click or a failed-then-retried save (by slowing or failing the app's requests),
 the theme toggle, the narrow-panel layout, the add-query form,
 SPL and search-match highlighting, tag filtering, line wrapping, the sticky
 top bar and sidebar, the compact view, the discard prompt, Escape and Tab in
-dialogs, Splunk's app menu links and icon, Undo after delete (and keyboard focus moving to it), the More menu,
+dialogs, the top menu (in place of Splunk's left app rail) and the app's icon, Undo after delete (and keyboard focus moving to it), the More menu,
 Duplicate, the form's SPL preview, edit history, Mine, popular tags, the empty
 state's Clear button, shareable links
 (including following a copied link in a new tab), stars, usage counts and

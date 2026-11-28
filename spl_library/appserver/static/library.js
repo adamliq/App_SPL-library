@@ -965,6 +965,23 @@ require([
       '<path d="M7 16l6 4 6-4-6-4z" fill="#7eb8f7" opacity=".7"/></svg>';
     logo.appendChild(el('span', 'sl-logo-text', 'SPL Library'));
     topbar.appendChild(logo);
+
+    // The app's menu. Splunk's own app bar (a rail down the left in Splunk 10)
+    // is hidden on this page, so its links live here instead. Library and
+    // Starred are views of this page (via the URL hash); Search leaves it.
+    var nav = el('nav', 'sl-topnav');
+    nav.setAttribute('aria-label', 'SPL Library menu');
+    [
+      ['Query Library', '#', state.filterCat !== STARRED, 'nav:library'],
+      ['Starred', '#cat=Starred', state.filterCat === STARRED, 'nav:starred'],
+      ['Search', 'search', false, 'nav:search']
+    ].forEach(function (item) {
+      var a = fid(el('a', 'sl-topnav-link' + (item[2] ? ' active' : ''), item[0]), item[3]);
+      a.href = item[1];
+      if (item[2]) a.setAttribute('aria-current', 'page');
+      nav.appendChild(a);
+    });
+    topbar.appendChild(nav);
     topbar.appendChild(el('div', 'sl-spacer'));
 
     var sw = el('div', 'sl-search-wrap' + (state.search ? ' has-value' : ''));
