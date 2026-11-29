@@ -13,7 +13,7 @@ app does; that file ships inside the package.
 | `spl_library/default/` | `app.conf` (holds the version), KV Store collection, lookup, view and nav |
 | `spl_library/static/` | App icons shown in Splunk's app list and menu (Splunk only reads them from here) |
 | `scripts/build.sh` | Checks the source and builds the installable `.spl` package |
-| `scripts/appinspect.sh` | Runs Splunk AppInspect's Splunk Cloud checks on a built package |
+| `scripts/appinspect.sh` | Runs Splunk AppInspect's Splunkbase and Splunk Cloud checks on a built package |
 | `test/` | Local Splunk in Docker plus an end-to-end browser test |
 | `.github/workflows/build.yml` | Builds and inspects the package on every push to `main` and every pull request |
 
@@ -39,10 +39,14 @@ python3 -m venv .venv && .venv/bin/pip install splunk-appinspect==4.4.0
 PATH=.venv/bin:$PATH scripts/appinspect.sh dist/spl-library_<version>.spl
 ```
 
-This runs AppInspect with the `cloud`, `private_victoria` and
-`private_classic` tags, the check sets Splunk Cloud vetting uses. It fails on
-any failure or error, prints warnings without failing, and writes JSON reports
-to `dist/appinspect/`. Install AppInspect in a virtualenv: with some system
+This runs AppInspect's default check set (the one Splunkbase uploads go
+through) and the `cloud`, `private_victoria` and `private_classic` tags (the
+sets Splunk Cloud vetting uses). It fails on any failure or error, prints
+warnings without failing, and writes JSON reports to `dist/appinspect/`.
+
+`app.conf` leaves `check_for_updates` on, because Splunkbase rejects packages
+that turn it off. The private-app sets suggest turning it off for apps never
+uploaded to Splunkbase, but only as a warning (`check_for_updates_disabled`). Install AppInspect in a virtualenv: with some system
 Pythons, one of its dependencies (`painter`) fails to build otherwise.
 
 ## Trying it in a local Splunk
