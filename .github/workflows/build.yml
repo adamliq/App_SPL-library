@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install splunk-appinspect==4.4.0
 
-      - name: Run AppInspect (Splunk Cloud checks)
+      - name: Run AppInspect (Splunkbase and Splunk Cloud checks)
         run: scripts/appinspect.sh dist/*.spl dist/appinspect
 
       - name: Upload package

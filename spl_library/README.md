@@ -4,8 +4,9 @@ A modern library for storing, searching, and managing your Splunk queries.
 
 ## Cloud compatibility
 
-Passes Splunk AppInspect 4.4.0 with the cloud, private_victoria and
-private_classic check sets (0 failures; every build is checked):
+Passes Splunk AppInspect 4.4.0 with the default (Splunkbase), cloud,
+private_victoria and private_classic check sets (0 failures; every build is
+checked), and leaves update checks on, as Splunkbase requires:
 - No custom REST handlers, no restmap.conf, no web.conf changes
 - No binaries or Python in bin/
 - No inline JavaScript in views — all code lives in appserver/static/

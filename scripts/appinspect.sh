@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run Splunk AppInspect on a built package with the check sets Splunk Cloud
-# vetting uses. Fails if any check reports a failure or error; warnings are
-# listed but do not fail. JSON reports go to the report directory.
+# Run Splunk AppInspect on a built package with the check sets Splunkbase
+# (the default set) and Splunk Cloud vetting use. Fails if any check reports a
+# failure or error; warnings are listed but do not fail. JSON reports go to the
+# report directory.
 # Usage: scripts/appinspect.sh <package.spl> [report-dir]
 # Needs: pip install splunk-appinspect   (use a virtualenv; see README)
 set -euo pipefail
@@ -12,9 +13,12 @@ command -v splunk-appinspect >/dev/null || { echo "error: splunk-appinspect not 
 mkdir -p "$report_dir"
 
 status=0
-for tag in cloud private_victoria private_classic; do
+for tag in default cloud private_victoria private_classic; do
   report="$report_dir/$tag.json"
-  splunk-appinspect inspect "$pkg" --mode precert --included-tags "$tag" \
+  # "default" runs AppInspect without tags: the checks Splunkbase uploads go through
+  tags=()
+  [ "$tag" = default ] || tags=(--included-tags "$tag")
+  splunk-appinspect inspect "$pkg" --mode precert ${tags[@]+"${tags[@]}"} \
     --data-format json --output-file "$report" >/dev/null
   python3 - "$report" "$tag" <<'EOF' || status=1
 import json, sys
